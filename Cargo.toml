@@ -1,0 +1,19 @@
+[package]
+name = "chaos-module-file-management"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+chaos-sdk = "=0.1.0"
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
