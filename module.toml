@@ -3,5 +3,5 @@ name = "File Management"
 version = "0.1.0"
 entry = "CHAOS_MODULE_DESCRIPTOR"
 sdk_abi = 2
-targets = ["p67-3.101.043"]
+targets = ["p67-3.101.043", "n67-3.1.190"]
 capabilities = ["storage.data_directory"]
