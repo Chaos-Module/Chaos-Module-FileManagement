@@ -2,21 +2,30 @@
 
 ## Cube 功能包
 
-在小米手环 10 Pro `3.101.043` 上通过 Cube 打开文件管理。当前提供 `/data` 及子目录浏览、八项分页、刷新、上一级、返回根目录和文件信息。支持只读预览前 2 KiB UTF-8 文本或前 256 字节 HEX，打开文件信息或预览均不会写入文件。读取目录失败时保留原目录与列表。图片查看、写操作及真机验收待完成。N67 通过 Chaos Core 的精确目标独立编译和 ARM 宿主验证，使用同一业务源码；整机模拟与真机待验。
+通过 Chaos Core 的 Cube 宿主打开文件管理。0.5.0 提供 `/data` 及子目录浏览、八项分页、刷新、上一级、返回根目录、文件菜单、文本/图片/HEX 查看与文件删除。P67 `3.101.043`、N67 `3.1.190` 使用同一业务源码按精确目标独立编译，真机验收待完成。
 
-构建使用 [Cube 文件 SDK](https://github.com/Chaos-Module/Cube/commit/b8dfe5245e5c341c900e280e51daf6eeda08e9e1) 或含该提交的 Cube 版本。此前仅实现目录接口的 Cube 构建可继续浏览目录，使用当前构建可打开文件预览。在 Cube 仓库执行：
+文件菜单和查看页按 Figma 25:165、25:225、25:281、25:307、37:395 实现，全部控件由宿主调用共享组件。
+文本以256字节为基准翻页，跨页UTF-8字符不截断或重复，识别BOM、规范CRLF/CR与Tab；非UTF-8/二进制提示使用HEX。
+HEX每页32字节，显示绝对偏移、四字节一行和可打印ASCII。两者最多查看前1MiB，末页禁用下一页。
+图片由宿主内置解码PNG/JPEG/BMP，按比例缩到284×440且不放大小图，退出释放；文件上限256KiB、
+单边1024、总像素262144和解码临时分配2MiB，损坏/不支持/超限/内存不足显示真实错误。
+删除先进入独立确认页，展示完整目标路径，右上角按钮确认后才执行。宿主一次性确认约束、路径与类型复核，
+只删除普通文件，不递归删除目录、不跟随链接；成功回到目录刷新，失败保留错误并可重试。重命名尚未实现。
+
+当前使用Chaos SDK的可选48字节文件工具尾表（原20/24/28字节Cube前缀保持兼容）。旧宿主仍可浏览目录，
+文件菜单提示宿主不支持新操作；图片/删除/分页不会调用不存在的回调。请通过Core构建：
 
 ```sh
-python tools/build.py --firmware /path/to/vela_ap.bin --plugin ../Chaos-Module-FileManagement/cube
+python3 build.py --all --approve-cube all
 ```
 
-产物位于 Cube 的 `dist/band10pro-3.101.043/plugins/file_management.cube`。模块源码使用 Apache-2.0，通过 Cube 公开 ABI 调用目录与原生列表。Cube 的入口和工具链由 Cube 仓库提供，沿用其许可和来源声明。
+产物位于Core的 `dist/<target>/cube-intake/`。模块源码使用Apache-2.0，采用本仓SDK与独立编写的构建器。
 
 在文件管理仓库可运行模块的主机回归：
 
 ```sh
-clang -Wall -Wextra -Werror -I ../Cube/sdk/c cube/main.c tests/cube_browser.c -o cube-browser-test
-./cube-browser-test
+clang -Wall -Wextra -Werror -I ../../sdk/include cube/main.c tests/cube_browser.c -o /tmp/cube-browser-test
+/tmp/cube-browser-test
 ```
 
 ## 旧版 Core 探针

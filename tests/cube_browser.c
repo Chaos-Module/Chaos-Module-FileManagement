@@ -1,181 +1,241 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "cube_plugin.h"
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 
-#include "cube_plugin.h"
-
-static uint32_t action_for_next, action_for_photos, action_for_notes, action_for_parent;
-static uint32_t action_for_refresh, last_page, redraws, reads;
-static uint32_t action_for_contents, action_for_hex, preview_reads;
-static int saw_error, nested_missing;
-static int preview_sample, saw_empty, saw_preview_error, saw_preview_limit;
-static char last_path[48];
-static char last_preview[CUBE_FILE_PREVIEW_BYTES];
-
-static uint32_t row(uint32_t parent, const char *title, const char *subtitle,
+static uint32_t actions[32], page, redraws, reads, image_reads, deletes;
+static int nested_missing, read_failure, delete_failure, confirmation;
+static const char *titles[32];
+static char copies[32][400], values[32][400], panel_text[400];
+static uint32_t rows;
+static unsigned char data[1200];
+static uint32_t data_size;
+static const cube_host_v1 host;
+static uint32_t row(uint32_t parent, const char *title, const char *value,
                     uint32_t action, uint32_t flags) {
-    assert(parent == 99 && title);
-    if (flags & CUBE_ROW_TEXT) {
-        size_t length = strlen(title);
-        assert(length < sizeof(last_preview));
-        memcpy(last_preview, title, length + 1);
-    }
-    if (!strcmp(title, "当前路径") || !strcmp(title, "路径")) {
-        size_t length = strlen(subtitle);
-        assert(length < sizeof(last_path));
-        memcpy(last_path, subtitle, length + 1);
-    } else if (!strcmp(title, "下一页"))
-        action_for_next = action;
-    else if (!strcmp(title, "photos"))
-        action_for_photos = action;
-    else if (!strcmp(title, "notes.txt"))
-        action_for_notes = action;
-    else if (!strcmp(title, "上一级"))
-        action_for_parent = action;
-    else if (!strcmp(title, "刷新"))
-        action_for_refresh = action;
-    else if (!strcmp(title, "读取失败"))
-        saw_error = 1;
-    else if (!strcmp(title, "查看内容"))
-        action_for_contents = action;
-    else if (!strcmp(title, "查看 HEX"))
-        action_for_hex = action;
-    else if (!strcmp(title, "空文件"))
-        saw_empty = 1;
-    else if (!strcmp(title, "读取文件失败"))
-        saw_preview_error = 1;
-    else if (!strcmp(title, "文本 · 前 2 KiB"))
-        saw_preview_limit = 1;
+  assert(parent == 99 && title && rows < 32);
+  snprintf(copies[rows], sizeof(copies[rows]), "%s", title);
+  titles[rows] = copies[rows];
+  snprintf(values[rows], sizeof(values[rows]), "%s", value ? value : "");
+  actions[rows] = action;
+  ++rows;
+  if (flags & CUBE_ROW_PANEL)
+    snprintf(panel_text, sizeof(panel_text), "%s", title);
+  return 1;
+}
+static uint32_t action(const char *title) {
+  for (uint32_t i = 0; i < rows; ++i)
+    if (!strcmp(titles[i], title))
+      return actions[i];
+  fprintf(stderr, "missing %s page %u rows %u\n", title, page, rows);
+  for (uint32_t i = 0; i < rows; ++i)
+    fprintf(stderr, "%s\n", titles[i]);
+  assert(0);
+  return 0;
+}
+static int has(const char *title) {
+  for (uint32_t i = 0; i < rows; ++i)
+    if (!strcmp(titles[i], title))
+      return 1;
+  return 0;
+}
+static void entry(cube_directory_entry_v1 *out, uint8_t kind,
+                  const char *name) {
+  memset(out, 0, sizeof(*out));
+  out->kind = kind;
+  memcpy(out->name, name, strlen(name) + 1);
+}
+static int32_t directory(uint32_t owner, const uint8_t *path, uint32_t length,
+                         uint32_t offset, cube_directory_entry_v1 *out,
+                         uint32_t capacity) {
+  assert(owner == 7 && capacity == 9);
+  ++reads;
+  if (!length && !offset) {
+    for (uint32_t i = 0; i < 9; ++i)
+      entry(out + i, CUBE_DIRECTORY_FOLDER, i ? "folder" : "photos");
+    return 9;
+  }
+  if (!length && offset == 8) {
+    entry(out, CUBE_DIRECTORY_FILE, "readme.txt");
     return 1;
-}
-
-static int32_t read_preview(uint32_t owner, const uint8_t *path, uint32_t length,
-                            uint8_t *output, uint32_t capacity) {
-    assert(owner == 7 && length == 16 && !memcmp(path, "photos/notes.txt", length));
-    assert(capacity == 257 || capacity == CUBE_FILE_PREVIEW_BYTES);
-    ++preview_reads;
-    switch (preview_sample) {
-    case 1:
-        memcpy(output, "X\0Y", 3);
-        return 3;
-    case 2:
-        memset(output, 'a', capacity);
-        memcpy(output + capacity - 2, "\xe5\x85", 2);
-        return (int32_t)capacity;
-    case 3:
-        return 0;
-    case 4:
-        return -1;
-    default: {
-        static const char text[] = "测试\r\ntext\tend";
-        memcpy(output, text, sizeof(text) - 1);
-        return sizeof(text) - 1;
-    }
-    }
-}
-
-static void entry(cube_directory_entry_v1 *row, uint8_t kind, const char *name) {
-    row->kind = kind;
-    memset(row->name, 0, sizeof(row->name));
-    memcpy(row->name, name, strlen(name) + 1);
-}
-
-static int32_t read_directory(uint32_t owner, const uint8_t *path, uint32_t length,
-                             uint32_t offset, cube_directory_entry_v1 *rows,
-                             uint32_t capacity) {
-    assert(owner == 7 && capacity == 9);
-    ++reads;
-    if (!length && offset == 0) {
-        for (uint32_t i = 0; i < 9; ++i)
-            entry(&rows[i], CUBE_DIRECTORY_FOLDER, i == 0 ? "photos" : "directory");
-        return 9;
-    }
-    if (!length && offset == 8) {
-        entry(&rows[0], CUBE_DIRECTORY_FILE, "readme.txt");
-        return 1;
-    }
-    assert(length == 6 && !memcmp(path, "photos", 6) && offset == 0);
-    if (nested_missing)
-        return -1;
-    entry(&rows[0], CUBE_DIRECTORY_FILE, "notes.txt");
-    return 1;
-}
-
-static int32_t open_page(uint32_t owner, uint32_t page) {
-    assert(owner == 7);
-    last_page = page;
+  }
+  assert(length == 6 && !memcmp(path, "photos", 6) && !offset);
+  if (nested_missing)
+    return -5;
+  if (deletes)
     return 0;
+  entry(out, CUBE_DIRECTORY_FILE, "notes.txt");
+  return 1;
 }
-
+static void check_path(uint32_t owner, const uint8_t *path, uint32_t length) {
+  assert(owner == 7 && length == 16 &&
+         !memcmp(path, "photos/notes.txt", length));
+}
+static int32_t read_at(uint32_t owner, const uint8_t *path, uint32_t length,
+                       uint32_t offset, uint8_t *output, uint32_t capacity) {
+  check_path(owner, path, length);
+  if (read_failure)
+    return -5;
+  if (offset >= data_size)
+    return 0;
+  uint32_t size = data_size - offset;
+  if (size > capacity)
+    size = capacity;
+  memcpy(output, data + offset, size);
+  return (int32_t)size;
+}
+static int32_t preview(uint32_t owner, const uint8_t *path, uint32_t length,
+                       uint8_t *output, uint32_t capacity) {
+  return read_at(owner, path, length, 0, output, capacity);
+}
+static int32_t image(uint32_t owner, const uint8_t *path, uint32_t length) {
+  check_path(owner, path, length);
+  ++image_reads;
+  return read_failure ? -22 : 0;
+}
+static uint32_t confirm_action;
+static int32_t confirm(uint32_t owner, const uint8_t *path, uint32_t length,
+                       uint32_t action) {
+  check_path(owner, path, length);
+  confirm_action = action;
+  return 0;
+}
+static int32_t remove_file(uint32_t owner, const uint8_t *path,
+                           uint32_t length) {
+  check_path(owner, path, length);
+  assert(confirmation);
+  confirmation = 0;
+  if (delete_failure)
+    return -5;
+  ++deletes;
+  return 0;
+}
+static int32_t navigate(uint32_t owner, uint32_t mode) {
+  assert(owner == 7 && (mode == 1 || mode == 2));
+  page = mode == 2 ? 0 : 1;
+  return 0;
+}
+static int32_t open_page(uint32_t owner, uint32_t next) {
+  assert(owner == 7 && next < 6);
+  page = next;
+  return 0;
+}
 static void redraw(uint32_t owner) {
-    assert(owner == 7);
-    ++redraws;
+  assert(owner == 7);
+  ++redraws;
 }
-
-static void render(const cube_ui_v1 *ui, uint32_t page) {
-    action_for_next = action_for_photos = action_for_notes = action_for_parent = 0;
-    action_for_contents = action_for_hex = 0;
-    last_preview[0] = 0;
-    assert(cube_plugin.render(page, ui) == 0);
+static const cube_host_v1 host = {sizeof(host), CUBE_ABI_V1, 7, open_page,
+                                  redraw};
+static const cube_file_tools_ui_v1 tools = {
+    {{{sizeof(tools), CUBE_ABI_V1, 7, 99, row}, directory}, preview},
+    read_at,
+    image,
+    confirm,
+    remove_file,
+    navigate};
+static const cube_ui_v1 *ui = &tools.file.directory.ui;
+static void render(void) {
+  rows = 0;
+  panel_text[0] = 0;
+  assert(cube_plugin.render(page, ui) == 0);
 }
-
+static void click(const char *title) {
+  uint32_t code = action(title);
+  assert(code);
+  assert(cube_plugin.event(page, code) == 0);
+  render();
+}
+static void reopen(const char *title) {
+  page = 1;
+  render();
+  click(title);
+}
 int main(void) {
-    const cube_host_v1 host = {sizeof(host), CUBE_ABI_V1, 7, open_page, redraw};
-    const cube_file_ui_v1 file_ui = {
-        {{sizeof(file_ui), CUBE_ABI_V1, 7, 99, row}, read_directory}, read_preview,
-    };
-    const cube_directory_ui_v1 old_ui = {
-        {sizeof(old_ui), CUBE_ABI_V1, 7, 99, row}, read_directory,
-    };
-    const cube_ui_v1 *ui = &file_ui.directory.ui;
-    assert(cube_plugin.activate(&host) == 0);
-    render(ui, 0);
-    assert(!strcmp(last_path, "/data") && action_for_next && action_for_photos);
-    assert(cube_plugin.event(0, action_for_next) == 0);
-    render(ui, 0);
-    assert(!action_for_next && !action_for_photos);
-    assert(cube_plugin.event(0, action_for_refresh) == 0);
-    render(ui, 0);
-    assert(action_for_photos && reads == 3);
-    nested_missing = 1;
-    assert(cube_plugin.event(0, action_for_photos) == 0);
-    render(ui, 0);
-    assert(saw_error && !strcmp(last_path, "/data") && action_for_photos);
-    nested_missing = 0;
-    assert(cube_plugin.event(0, action_for_photos) == 0);
-    render(ui, 0);
-    assert(!strcmp(last_path, "/data/photos") && action_for_notes);
-    assert(cube_plugin.event(0, action_for_notes) == 0 && last_page == 1);
-    render(&old_ui.ui, last_page);
-    assert(!action_for_contents && !action_for_hex && preview_reads == 0);
-    render(ui, last_page);
-    assert(!strcmp(last_path, "/data/photos/notes.txt"));
-    uint32_t auto_action = action_for_contents, hex_action = action_for_hex;
-    assert(auto_action && hex_action);
-    assert(cube_plugin.event(1, auto_action) == 0 && last_page == 2);
-    render(ui, last_page);
-    assert(!strcmp(last_preview, "测试\ntext end"));
-    preview_sample = 1;
-    render(ui, last_page);
-    assert(!strcmp(last_preview, "58 00 59"));
-    preview_sample = 2;
-    render(ui, last_page);
-    assert(saw_preview_limit && strlen(last_preview) == 2047);
-    preview_sample = 3;
-    render(ui, last_page);
-    assert(saw_empty && !last_preview[0]);
-    preview_sample = 4;
-    render(ui, last_page);
-    assert(saw_preview_error && !last_preview[0]);
-    preview_sample = 0;
-    assert(cube_plugin.event(1, hex_action) == 0);
-    render(ui, last_page);
-    assert(!strncmp(last_preview, "E6 B5 8B", 8));
-    render(ui, 0);
-    assert(cube_plugin.event(0, action_for_parent) == 0);
-    render(ui, 0);
-    assert(!strcmp(last_path, "/data") && !action_for_parent && redraws == 5);
-    assert(cube_plugin.deactivate() == 0);
-    assert(cube_plugin.event(0, action_for_refresh) != 0);
-    return 0;
+  assert(cube_plugin.activate(&host) == 0);
+  render();
+  assert(has("当前路径"));
+  click("下一页");
+  assert(!has("下一页"));
+  click("刷新");
+  nested_missing = 1;
+  click("photos");
+  assert(has("读取失败"));
+  nested_missing = 0;
+  click("photos");
+  click("notes.txt");
+  assert(page == 1 && has("文件名") && has("删除文件"));
+  const cube_directory_ui_v1 old = {{sizeof(old), CUBE_ABI_V1, 7, 99, row},
+                                    directory};
+  rows = 0;
+  assert(cube_plugin.render(1, &old.ui) == 0);
+  assert(has("宿主不支持文件查看操作"));
+  render();
+  memset(data, 'a', sizeof(data));
+  memcpy(data + 254, "\xe6\xb5\x8b\xe8\xaf\x95", 6);
+  data_size = 700;
+  click("查看文件(文本)");
+  assert(page == 2 && strstr(panel_text, "测") && !strstr(panel_text, "试"));
+  char first[400];
+  snprintf(first, sizeof(first), "%s", panel_text);
+  click("下一页");
+  assert(!strncmp(panel_text, "试", 3));
+  click("上一页");
+  assert(!strcmp(first, panel_text));
+  data_size = 0;
+  render();
+  assert(!strcmp(panel_text, "空文件"));
+  data_size = 3;
+  memcpy(data, "X\0Y", 3);
+  render();
+  assert(strstr(panel_text, "非 UTF-8"));
+  memcpy(data, "\xef\xbb\xbfline\r\nnext\tend", 17);
+  data_size = 17;
+  render();
+  assert(!strcmp(panel_text, "line\nnext end"));
+  read_failure = 1;
+  render();
+  assert(!strcmp(panel_text, "读取文件失败"));
+  read_failure = 0;
+  for (uint32_t i = 0; i < 100; ++i)
+    data[i] = (uint8_t)i;
+  data_size = 100;
+  reopen("查看文件(HEX)");
+  assert(page == 4 && strstr(panel_text, "00000000") &&
+         strstr(panel_text, "00 01 02 03"));
+  click("下一页");
+  assert(strstr(panel_text, "00000020") && strstr(panel_text, "20 21 22 23"));
+  click("下一页");
+  click("下一页");
+  assert(!action("下一页"));
+  reopen("查看文件(图片)");
+  assert(page == 3 && image_reads == 1);
+  read_failure = 1;
+  render();
+  assert(strstr(panel_text, "无法查看图片"));
+  read_failure = 0;
+  reopen("删除文件");
+  assert(page == 5 && confirm_action && !deletes);
+  assert(cube_plugin.event(page, 11) == 0);
+  render();
+  assert(page == 1 && !deletes);
+  reopen("删除文件");
+  delete_failure = 1;
+  confirmation = 1;
+  assert(cube_plugin.event(5, confirm_action) == 0);
+  render();
+  assert(has("删除失败，文件未移除") && !deletes);
+  delete_failure = 0;
+  confirmation = 1;
+  assert(cube_plugin.event(5, confirm_action) == 0);
+  render();
+  assert(page == 0 && deletes == 1);
+  render();
+  assert(has("已删除文件") && has("空目录"));
+  assert(reads > 0 && redraws > 0);
+  assert(cube_plugin.deactivate() == 0);
+  assert(cube_plugin.event(0, 1) < 0);
+  puts("Cube file browser: pagination/UTF-8 boundaries/HEX/image/delete "
+       "confirmation passed");
+  return 0;
 }
