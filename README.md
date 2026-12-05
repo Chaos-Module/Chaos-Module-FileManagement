@@ -8,6 +8,7 @@
 
 ```text
 python build.py --target p67-3.101.043 --module file_management
+python build.py --target n67-3.1.190 --module file_management
 ```
 
 源码也可以在模块仓库内编译。向 Cargo 提供 Core 的 SDK 路径，例如两个仓库在同一目录时
