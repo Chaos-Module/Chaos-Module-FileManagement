@@ -157,13 +157,21 @@ static void page_label(char *out, uint32_t offset) {
   hex_number(out + sizeof(label) - 1, offset);
   out[sizeof(label) + 7] = 0;
 }
-static void metadata(const cube_ui_v1 *ui) {
+static void gap(const cube_ui_v1 *ui, uint32_t pixels) {
+  if (ui->size >= sizeof(cube_file_tools_ui_v1))
+    ui->row(ui->parent, "", NULL, pixels, CUBE_ROW_INFO | CUBE_ROW_GAP);
+}
+static void metadata(const cube_ui_v1 *ui, uint32_t page) {
   uint8_t absolute[sizeof(selected_path) + 6];
+  gap(ui, page == FILE_PAGE ? 16 : 10);
   ui->row(ui->parent, "返回", NULL, BACK, 0);
+  gap(ui, 2);
   info(ui, "文件名",
        display_name(selected_path + selected_name,
                     selected_length - selected_name));
+  gap(ui, 2);
   info(ui, "路径", path_label(absolute, selected_path, selected_length));
+  gap(ui, 2);
 }
 static void render_text(const cube_file_tools_ui_v1 *api) {
   const cube_ui_v1 *ui = &api->file.directory.ui;
@@ -324,16 +332,20 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     return status;
   }
   if (page != DIRECTORY_PAGE && selected_length) {
-    metadata(ui);
+    metadata(ui, page);
     if (page == FILE_PAGE) {
       ui->row(ui->parent, "操作", NULL, 0, CUBE_ROW_HEADING | CUBE_ROW_INFO);
+      gap(ui, 9);
       uint8_t absolute[sizeof(selected_path) + 6];
       const char *path = path_label(absolute, selected_path, selected_length);
       if (api && selected_length <= CUBE_DATA_RELATIVE_PATH_BYTES) {
         ui->row(ui->parent, "查看文件(文本)", path, VIEW_CONTENTS,
                 CUBE_ROW_LINK);
+        gap(ui, 2);
         ui->row(ui->parent, "查看文件(图片)", path, VIEW_IMAGE, CUBE_ROW_LINK);
+        gap(ui, 2);
         ui->row(ui->parent, "查看文件(HEX)", path, VIEW_HEX, CUBE_ROW_LINK);
+        gap(ui, 2);
         ui->row(ui->parent, "删除文件", path, DELETE_FILE, CUBE_ROW_LINK);
       } else
         info(ui, "宿主不支持文件查看操作", NULL);
@@ -362,6 +374,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
                preview_page * (page == TEXT_PAGE ? TEXT_BYTES : HEX_BYTES));
     ui->row(ui->parent, "上一页", location, preview_page ? PREVIEW_PREVIOUS : 0,
             preview_page ? 0 : CUBE_ROW_INFO);
+    gap(ui, 2);
     ui->row(ui->parent, "下一页", location, preview_next ? PREVIEW_NEXT : 0,
             preview_next ? 0 : CUBE_ROW_INFO);
     return 0;
