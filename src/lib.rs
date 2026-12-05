@@ -1,4 +1,4 @@
-#![no_std]
+#![cfg_attr(target_os = "none", no_std)]
 
 use chaos_sdk::{
     ApiTable, DirectoryEntry, Host, ModuleDescriptor, DIRECTORY_PAGE_SIZE, ENTRY_DIRECTORY,
@@ -6,13 +6,25 @@ use chaos_sdk::{
 };
 use core::{ffi::c_void, str};
 
+mod page;
+
 #[cfg_attr(target_os = "none", no_mangle)]
 #[cfg_attr(target_os = "none", link_section = ".rodata.chaos_module_descriptor")]
 pub static CHAOS_MODULE_DESCRIPTOR: ModuleDescriptor =
     ModuleDescriptor::new("file_management", activate, deactivate);
 
 unsafe extern "C" fn activate(api: *const ApiTable, context: *mut c_void) -> i32 {
-    let result = unsafe { Host::from_raw(api, context) }.and_then(|host| publish_preview(&host));
+    let result = unsafe { Host::from_raw(api, context) }.and_then(|host| {
+        let Ok(reader) = host.page_directory_reader() else {
+            return publish_preview(&host);
+        };
+        host.register_page(page::PAGE_TITLE, page::render, page::close)?;
+        unsafe { page::activate(reader) };
+        if publish_preview(&host).is_err() {
+            host.publish_text("目录暂时无法读取")?;
+        }
+        Ok(())
+    });
     result.err().unwrap_or(0)
 }
 
@@ -50,6 +62,7 @@ fn publish_preview(host: &Host<'_>) -> Result<(), i32> {
 }
 
 unsafe extern "C" fn deactivate() -> i32 {
+    unsafe { page::deactivate() };
     0
 }
 

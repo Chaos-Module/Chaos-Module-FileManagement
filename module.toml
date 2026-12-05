@@ -1,6 +1,6 @@
 id = "file_management"
 name = "File Management"
-version = "0.1.0"
+version = "0.2.0"
 entry = "CHAOS_MODULE_DESCRIPTOR"
 sdk_abi = 2
 targets = ["p67-3.101.043", "n67-3.1.190"]

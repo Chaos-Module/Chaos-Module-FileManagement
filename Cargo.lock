@@ -4,11 +4,16 @@ version = 4
 
 [[package]]
 name = "chaos-module-file-management"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chaos-sdk",
+ "chaos-ui",
 ]
 
 [[package]]
 name = "chaos-sdk"
+version = "0.1.0"
+
+[[package]]
+name = "chaos-ui"
 version = "0.1.0"
