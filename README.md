@@ -2,7 +2,7 @@
 
 ## Cube 功能包
 
-文件管理支持 `/data` 及子目录浏览、八项分页、文件详情和文本或 HEX 预览。版本 0.5.0 在提供文件操作扩展的 Chaos Core 上支持单独确认删除文件或空目录。页面显示实际处理结果，并刷新目录。Core、模块宿主及启动管理目录只提供浏览。图片预览、新建目录、重命名和实机验收待完成。
+文件管理支持 `/data` 及子目录浏览、八项分页、文件详情和文本或 HEX 预览。支持确认删除文件或空目录。版本 0.6.0 在提供名称输入扩展的 Chaos Core 上可新建目录，支持英文字母、数字、空格和常用符号。同名条目会保留，用户可修改名称重试。页面显示固件操作结果并刷新目录。Core、模块宿主及启动管理目录只提供浏览。图片预览、中文输入、重命名和实机验收待完成。
 
 当前版本用 Chaos Core 的 C SDK 构建。P67 `3.101.043` 和 N67 `3.1.190` 使用各自的 `.cube`。只读版 0.4.0 仍适用于此前提供 Cube 文件预览的宿主。
 
@@ -10,7 +10,7 @@
 python build.py --all --approve-cube all
 ```
 
-实际投递包位于 Core 的 `dist/<target>/cube-intake/file_management.cube`。模块源码使用 Apache-2.0，沿用 Cube 包格式和 CBA1 ABI，通过 Chaos Core 的可选扩展提交文件删除。
+实际投递包位于 Core 的 `dist/<target>/cube-intake/file_management.cube`。模块源码使用 Apache-2.0，沿用 Cube 包格式和 CBA1 ABI，通过 Chaos Core 的可选扩展使用共享键盘和后台文件操作。
 
 在文件管理仓库可运行模块的主机回归：
 

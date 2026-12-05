@@ -6,6 +6,7 @@ enum {
     FILE_PAGE,
     PREVIEW_PAGE,
     DELETE_PAGE,
+    CREATE_PAGE,
     ROWS = CUBE_DIRECTORY_PAGE_ROWS - 1,
     REFRESH = 1,
     PARENT,
@@ -16,7 +17,10 @@ enum {
     VIEW_HEX,
     DELETE_ENTRY,
     CONFIRM_DELETE,
+    CREATE_DIRECTORY,
+    EDIT_NAME,
     FIRST_ENTRY = 16,
+    NAME_KEY_BASE = 256,
 };
 
 typedef struct {
@@ -25,14 +29,21 @@ typedef struct {
     uint32_t offset;
 } Location;
 
-enum RemovalPhase { IDLE, REVIEW, SUBMIT, WAIT, DONE };
+enum OperationPhase { IDLE, REVIEW, SUBMIT, WAIT, DONE };
 
 static struct {
     uint8_t path[CUBE_DATA_RELATIVE_PATH_BYTES];
     uint32_t length, kind;
-    enum RemovalPhase phase;
+    enum OperationPhase phase;
     int32_t result;
 } removal;
+
+static struct {
+    uint8_t draft[CUBE_DIRECTORY_NAME_BYTES];
+    uint32_t length, layout, letters;
+    enum OperationPhase phase;
+    int32_t result;
+} creation;
 
 static const cube_host_v1 *host;
 static Location current, requested;
@@ -64,6 +75,7 @@ static void reset(void) {
     preview_hex = 0;
     has_next = 0;
     removal.phase = IDLE;
+    creation.phase = IDLE;
     queue_current(0);
     pending = 1;
 }
@@ -83,6 +95,8 @@ static int32_t deactivate(void) {
 }
 
 static const char *title(uint32_t page) {
+    if (page == CREATE_PAGE)
+        return "新建目录";
     if (page == DELETE_PAGE)
         return removal.kind == CUBE_DIRECTORY_FOLDER ? "删除目录" : "删除文件";
     if (page == PREVIEW_PAGE)
@@ -140,6 +154,120 @@ static int same_path(const uint8_t *left, const uint8_t *right, uint32_t length)
             return 0;
     }
     return 1;
+}
+
+static int writing(void) {
+    return removal.phase == WAIT || creation.phase == WAIT;
+}
+
+static uint32_t name_capacity(void) {
+    const uint32_t prefix = current.length + (current.length != 0);
+    if (prefix >= CUBE_DATA_RELATIVE_PATH_BYTES)
+        return 0;
+    const uint32_t room = CUBE_DATA_RELATIVE_PATH_BYTES - prefix;
+    return room < sizeof(creation.draft) ? room : sizeof(creation.draft) - 1;
+}
+
+static int usable_name(void) {
+    return creation.length != 0 &&
+        !(creation.draft[0] == '.' &&
+          (creation.length == 1 || (creation.length == 2 && creation.draft[1] == '.')));
+}
+
+static int32_t edit_name(uint32_t action) {
+    if (creation.phase == DONE && creation.result != 0 && action == EDIT_NAME) {
+        creation.phase = REVIEW;
+    } else if (creation.phase == REVIEW && action >= NAME_KEY_BASE) {
+        uint32_t key = action - NAME_KEY_BASE;
+        switch (key) {
+        case CUBE_KEY_SUBMIT:
+            if (!usable_name())
+                return -1;
+            creation.phase = SUBMIT;
+            break;
+        case CUBE_KEY_SHIFT:
+            creation.letters = creation.letters == CUBE_KEYS_LOWER ? CUBE_KEYS_UPPER : CUBE_KEYS_LOWER;
+            creation.layout = creation.letters;
+            break;
+        case CUBE_KEY_MODE:
+            creation.layout = creation.layout == CUBE_KEYS_SYMBOLS ? creation.letters : CUBE_KEYS_SYMBOLS;
+            break;
+        case CUBE_KEY_BACKSPACE:
+            if (creation.length)
+                --creation.length;
+            break;
+        case CUBE_KEY_CLEAR:
+            creation.length = 0;
+            break;
+        default:
+            if (key < ' ' || key > '~' || key == '/' || creation.length >= name_capacity())
+                return -1;
+            creation.draft[creation.length++] = (uint8_t)key;
+            break;
+        }
+        creation.draft[creation.length] = 0;
+    } else {
+        return -1;
+    }
+    host->redraw(host->owner);
+    return 0;
+}
+
+static void update_create(uint32_t page, const cube_create_directory_ui_v1 *api) {
+    const uint32_t owner = api->actions.files.directory.ui.owner;
+    if (creation.phase == SUBMIT) {
+        if (page != CREATE_PAGE) {
+            creation.phase = IDLE;
+            return;
+        }
+        uint8_t path[CUBE_DATA_RELATIVE_PATH_BYTES];
+        uint32_t length = current.length;
+        copy(path, current.bytes, length);
+        if (length)
+            path[length++] = '/';
+        copy(path + length, creation.draft, creation.length);
+        creation.result = api->create_directory(owner, path, length + creation.length);
+        creation.phase = creation.result == 0 ? WAIT : DONE;
+    } else if (creation.phase == WAIT) {
+        int32_t result = api->actions.remove_result(owner);
+        if (result == 1)
+            return;
+        creation.result = result;
+        creation.phase = DONE;
+        if (result == 0 && !pending) {
+            queue_current(0);
+            pending = 1;
+        }
+    }
+}
+
+static int32_t render_creation(const cube_ui_v1 *ui, const cube_name_input_ui_v1 *api) {
+    enum { VISIBLE_TAIL = 13 };
+    uint8_t tail[VISIBLE_TAIL + 4];
+    const char *name = creation.length ? (const char *)creation.draft : " ";
+    if (creation.phase == REVIEW && creation.length > VISIBLE_TAIL) {
+        copy(tail, (const uint8_t *)"...", 3);
+        copy(tail + 3, creation.draft + creation.length - VISIBLE_TAIL, VISIBLE_TAIL + 1);
+        name = (const char *)tail;
+    }
+    ui->row(ui->parent, "目录名称", name, 0, CUBE_ROW_INFO);
+    if (creation.phase == REVIEW)
+        return api->keyboard(ui->owner, ui->parent, creation.layout, NAME_KEY_BASE, usable_name());
+    if (creation.phase == WAIT)
+        ui->row(ui->parent, "正在创建", NULL, 0, CUBE_ROW_INFO);
+    else if (creation.phase == DONE) {
+        const char *result = "创建失败";
+        if (creation.result == 0)
+            result = "目录已创建";
+        else if (creation.result == -17)
+            result = "同名条目已存在";
+        else if (creation.result == -13)
+            result = "此处不可创建目录";
+        ui->row(ui->parent, result, NULL, 0, CUBE_ROW_INFO);
+        if (creation.result != 0)
+            ui->row(ui->parent, "修改名称", NULL, EDIT_NAME, 0);
+    }
+    return 0;
 }
 
 static void move_to_parent(Location *location) {
@@ -211,7 +339,7 @@ static void render_removal(const cube_ui_v1 *ui) {
 }
 
 static int32_t review_remove(const uint8_t *path, uint32_t length, uint32_t kind) {
-    if (!length || length > sizeof(removal.path) || removal.phase == WAIT)
+    if (!length || length > sizeof(removal.path) || writing())
         return -1;
     int32_t result = host->open_page(host->owner, DELETE_PAGE);
     if (!result) {
@@ -346,8 +474,14 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
 
     const cube_file_actions_ui_v1 *actions = ui->size >= sizeof(cube_file_actions_ui_v1)
         ? (const cube_file_actions_ui_v1 *)ui : NULL;
+    const cube_name_input_ui_v1 *input = ui->size >= sizeof(cube_name_input_ui_v1)
+        ? (const cube_name_input_ui_v1 *)ui : NULL;
     if (actions)
         update_remove(page, actions);
+    if (input)
+        update_create(page, &input->directory);
+    if (page == CREATE_PAGE && input)
+        return render_creation(ui, input);
     if (page == DELETE_PAGE && actions) {
         render_removal(ui);
         return 0;
@@ -367,7 +501,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
             ui->row(ui->parent, "查看内容", NULL, VIEW_CONTENTS, CUBE_ROW_LINK);
             ui->row(ui->parent, "查看 HEX", NULL, VIEW_HEX, CUBE_ROW_LINK);
         }
-        if (actions && removal.phase != WAIT &&
+        if (actions && !writing() &&
             actions->can_remove(ui->owner, selected_path, selected_length, CUBE_DIRECTORY_FILE) == 1)
             ui->row(ui->parent, "删除文件", NULL, DELETE_ENTRY, 0);
         return 0;
@@ -383,10 +517,13 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     ui->row(ui->parent, "当前路径", path_label(path, current.bytes, current.length), 0, CUBE_ROW_INFO);
     if (status)
         ui->row(ui->parent, status, NULL, 0, CUBE_ROW_INFO);
+    if (input && !writing() && !status &&
+        input->directory.can_create_in(ui->owner, current.bytes, current.length) == 1)
+        ui->row(ui->parent, "新建目录", NULL, CREATE_DIRECTORY, 0);
     if (current.length) {
         ui->row(ui->parent, "上一级", NULL, PARENT, 0);
         ui->row(ui->parent, "回到 /data", NULL, ROOT, 0);
-        if (actions && removal.phase != WAIT &&
+        if (actions && !writing() &&
             actions->can_remove(ui->owner, current.bytes, current.length, CUBE_DIRECTORY_FOLDER) == 1)
             ui->row(ui->parent, "删除此目录", NULL, DELETE_ENTRY, 0);
     }
@@ -415,6 +552,18 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
 static int32_t event(uint32_t page, uint32_t action) {
     if (!host)
         return -1;
+    if (page == CREATE_PAGE)
+        return edit_name(action);
+    if (page == DIRECTORY_PAGE && action == CREATE_DIRECTORY && !pending && !writing()) {
+        int32_t result = host->open_page(host->owner, CREATE_PAGE);
+        if (result == 0) {
+            creation.draft[0] = 0;
+            creation.length = 0;
+            creation.layout = creation.letters = CUBE_KEYS_LOWER;
+            creation.phase = REVIEW;
+        }
+        return result;
+    }
     if (page == DELETE_PAGE && removal.phase == REVIEW && action == CONFIRM_DELETE) {
         removal.phase = SUBMIT;
         host->redraw(host->owner);
@@ -494,7 +643,7 @@ const cube_plugin_v1 cube_plugin = {
     .magic = CUBE_DESCRIPTOR_MAGIC,
     .abi = CUBE_ABI_V1,
     .id = "file_management",
-    .page_count = 4 | CUBE_PLUGIN_DIRECTORY | CUBE_PLUGIN_FILE_ACTIONS,
+    .page_count = 5 | CUBE_PLUGIN_DIRECTORY | CUBE_PLUGIN_FILE_ACTIONS,
     .activate = activate,
     .deactivate = deactivate,
     .title = title,
