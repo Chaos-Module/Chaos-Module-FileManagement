@@ -2,20 +2,20 @@
 
 ## Cube 功能包
 
-在小米手环 10 Pro `3.101.043` 上通过 Cube 打开文件管理。当前提供 `/data` 及子目录浏览、八项分页、刷新、上一级、返回根目录和文件信息。支持只读预览前 2 KiB UTF-8 文本或前 256 字节 HEX，打开文件信息或预览均不会写入文件。读取目录失败时保留原目录与列表。图片查看、写操作及真机验收待完成。N67 通过 Chaos Core 的精确目标独立编译和 ARM 宿主验证，使用同一业务源码；整机模拟与真机待验。
+文件管理支持 `/data` 及子目录浏览、八项分页、文件详情和文本或 HEX 预览。版本 0.5.0 在提供文件操作扩展的 Chaos Core 上支持单独确认删除文件或空目录。页面显示实际处理结果，并刷新目录。Core、模块宿主及启动管理目录只提供浏览。图片预览、新建目录、重命名和实机验收待完成。
 
-构建使用 [Cube 文件 SDK](https://github.com/Chaos-Module/Cube/commit/b8dfe5245e5c341c900e280e51daf6eeda08e9e1) 或含该提交的 Cube 版本。此前仅实现目录接口的 Cube 构建可继续浏览目录，使用当前构建可打开文件预览。在 Cube 仓库执行：
+当前版本用 Chaos Core 的 C SDK 构建。P67 `3.101.043` 和 N67 `3.1.190` 使用各自的 `.cube`。只读版 0.4.0 仍适用于此前提供 Cube 文件预览的宿主。
 
 ```sh
-python tools/build.py --firmware /path/to/vela_ap.bin --plugin ../Chaos-Module-FileManagement/cube
+python build.py --all --approve-cube all
 ```
 
-产物位于 Cube 的 `dist/band10pro-3.101.043/plugins/file_management.cube`。模块源码使用 Apache-2.0，通过 Cube 公开 ABI 调用目录与原生列表。Cube 的入口和工具链由 Cube 仓库提供，沿用其许可和来源声明。
+实际投递包位于 Core 的 `dist/<target>/cube-intake/file_management.cube`。模块源码使用 Apache-2.0，沿用 Cube 包格式和 CBA1 ABI，通过 Chaos Core 的可选扩展提交文件删除。
 
 在文件管理仓库可运行模块的主机回归：
 
 ```sh
-clang -Wall -Wextra -Werror -I ../Cube/sdk/c cube/main.c tests/cube_browser.c -o cube-browser-test
+clang -Wall -Wextra -Werror -I ../Chaos-Module-Core/sdk/include cube/main.c tests/cube_browser.c -o cube-browser-test
 ./cube-browser-test
 ```
 

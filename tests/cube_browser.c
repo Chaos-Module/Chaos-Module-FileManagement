@@ -9,6 +9,9 @@ static uint32_t action_for_refresh, last_page, redraws, reads;
 static uint32_t action_for_contents, action_for_hex, preview_reads;
 static int saw_error, nested_missing;
 static int preview_sample, saw_empty, saw_preview_error, saw_preview_limit;
+static uint32_t delete_entry, confirm_delete;
+static uint32_t removals;
+static int file_removed, remove_complete, saw_removed, saw_delete_pending, saw_nonempty;
 static char last_path[48];
 static char last_preview[CUBE_FILE_PREVIEW_BYTES];
 
@@ -46,6 +49,16 @@ static uint32_t row(uint32_t parent, const char *title, const char *subtitle,
         saw_preview_error = 1;
     else if (!strcmp(title, "文本 · 前 2 KiB"))
         saw_preview_limit = 1;
+    else if ((!strcmp(title, "删除文件") || !strcmp(title, "删除此目录")) && action)
+        delete_entry = action;
+    else if (!strcmp(title, "确认删除"))
+        confirm_delete = action;
+    else if (!strcmp(title, "正在删除"))
+        saw_delete_pending = 1;
+    else if (!strcmp(title, "目录非空，无法删除"))
+        saw_nonempty = 1;
+    else if (!strcmp(title, "已删除"))
+        saw_removed = 1;
     return 1;
 }
 
@@ -97,8 +110,33 @@ static int32_t read_directory(uint32_t owner, const uint8_t *path, uint32_t leng
     assert(length == 6 && !memcmp(path, "photos", 6) && offset == 0);
     if (nested_missing)
         return -1;
+    if (file_removed)
+        return 0;
     entry(&rows[0], CUBE_DIRECTORY_FILE, "notes.txt");
     return 1;
+}
+
+static int32_t can_remove(uint32_t owner, const uint8_t *path, uint32_t length, uint32_t kind) {
+    assert(owner == 7);
+    return (kind == CUBE_DIRECTORY_FILE && length == 16 && !memcmp(path, "photos/notes.txt", length)) ||
+           (kind == CUBE_DIRECTORY_FOLDER && length == 6 && !memcmp(path, "photos", length));
+}
+
+static int32_t remove_entry(uint32_t owner, const uint8_t *path, uint32_t length, uint32_t kind) {
+    assert(can_remove(owner, path, length, kind));
+    ++removals;
+    remove_complete = 0;
+    return 0;
+}
+
+static int32_t remove_result(uint32_t owner) {
+    assert(owner == 7);
+    if (!remove_complete)
+        return 1;
+    if (remove_complete == 39)
+        return -39;
+    file_removed = 1;
+    return 0;
 }
 
 static int32_t open_page(uint32_t owner, uint32_t page) {
@@ -115,6 +153,7 @@ static void redraw(uint32_t owner) {
 static void render(const cube_ui_v1 *ui, uint32_t page) {
     action_for_next = action_for_photos = action_for_notes = action_for_parent = 0;
     action_for_contents = action_for_hex = 0;
+    delete_entry = confirm_delete = 0;
     last_preview[0] = 0;
     assert(cube_plugin.render(page, ui) == 0);
 }
@@ -126,6 +165,10 @@ int main(void) {
     };
     const cube_directory_ui_v1 old_ui = {
         {sizeof(old_ui), CUBE_ABI_V1, 7, 99, row}, read_directory,
+    };
+    const cube_file_actions_ui_v1 write_ui = {
+        {{{sizeof(write_ui), CUBE_ABI_V1, 7, 99, row}, read_directory}, read_preview},
+        can_remove, remove_entry, remove_result,
     };
     const cube_ui_v1 *ui = &file_ui.directory.ui;
     assert(cube_plugin.activate(&host) == 0);
@@ -175,6 +218,40 @@ int main(void) {
     assert(cube_plugin.event(0, action_for_parent) == 0);
     render(ui, 0);
     assert(!strcmp(last_path, "/data") && !action_for_parent && redraws == 5);
+
+    const cube_ui_v1 *write = &write_ui.files.directory.ui;
+    render(write, 0);
+    assert(!delete_entry && cube_plugin.event(0, action_for_photos) == 0);
+    render(write, 0);
+    assert(delete_entry && cube_plugin.event(0, delete_entry) == 0 && last_page == 3);
+    render(write, 3);
+    assert(!removals && confirm_delete && cube_plugin.event(3, confirm_delete) == 0);
+    render(write, 3);
+    assert(removals == 1 && saw_delete_pending);
+    remove_complete = 39;
+    render(write, 3);
+    assert(saw_nonempty && removals == 1);
+
+    render(write, 0);
+    assert(cube_plugin.event(0, action_for_notes) == 0 && last_page == 1);
+    render(ui, 1);
+    assert(!delete_entry);
+    render(write, 1);
+    assert(delete_entry && cube_plugin.event(1, delete_entry) == 0 && last_page == 3);
+    render(write, 3);
+    assert(confirm_delete && removals == 1);
+    render(write, 1);
+    assert(removals == 1);  /* Back without confirmation. */
+    assert(cube_plugin.event(1, delete_entry) == 0);
+    render(write, 3);
+    assert(cube_plugin.event(3, confirm_delete) == 0);
+    render(write, 3);
+    assert(removals == 2);
+    remove_complete = 1;
+    render(write, 3);
+    assert(saw_removed && !confirm_delete);
+    render(write, 0);
+    assert(!action_for_notes && removals == 2);
     assert(cube_plugin.deactivate() == 0);
     assert(cube_plugin.event(0, action_for_refresh) != 0);
     return 0;

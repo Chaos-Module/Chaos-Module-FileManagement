@@ -5,6 +5,7 @@ enum {
     DIRECTORY_PAGE,
     FILE_PAGE,
     PREVIEW_PAGE,
+    DELETE_PAGE,
     ROWS = CUBE_DIRECTORY_PAGE_ROWS - 1,
     REFRESH = 1,
     PARENT,
@@ -13,6 +14,8 @@ enum {
     NEXT,
     VIEW_CONTENTS,
     VIEW_HEX,
+    DELETE_ENTRY,
+    CONFIRM_DELETE,
     FIRST_ENTRY = 16,
 };
 
@@ -21,6 +24,15 @@ typedef struct {
     uint32_t length;
     uint32_t offset;
 } Location;
+
+enum RemovalPhase { IDLE, REVIEW, SUBMIT, WAIT, DONE };
+
+static struct {
+    uint8_t path[CUBE_DATA_RELATIVE_PATH_BYTES];
+    uint32_t length, kind;
+    enum RemovalPhase phase;
+    int32_t result;
+} removal;
 
 static const cube_host_v1 *host;
 static Location current, requested;
@@ -51,6 +63,7 @@ static void reset(void) {
     current.length = current.offset = count = selected_length = 0;
     preview_hex = 0;
     has_next = 0;
+    removal.phase = IDLE;
     queue_current(0);
     pending = 1;
 }
@@ -70,6 +83,8 @@ static int32_t deactivate(void) {
 }
 
 static const char *title(uint32_t page) {
+    if (page == DELETE_PAGE)
+        return removal.kind == CUBE_DIRECTORY_FOLDER ? "删除目录" : "删除文件";
     if (page == PREVIEW_PAGE)
         return "文件预览";
     return page == FILE_PAGE ? "文件信息" : "文件管理";
@@ -117,6 +132,95 @@ static const char *path_label(uint8_t *out, const uint8_t *relative, uint32_t le
     }
     out[n] = 0;
     return display_name(out, n);
+}
+
+static int same_path(const uint8_t *left, const uint8_t *right, uint32_t length) {
+    for (uint32_t i = 0; i < length; ++i) {
+        if (left[i] != right[i])
+            return 0;
+    }
+    return 1;
+}
+
+static void move_to_parent(Location *location) {
+    while (location->length) {
+        if (location->bytes[--location->length] == '/')
+            break;
+    }
+}
+
+static void finish_remove(int32_t result) {
+    removal.result = result;
+    removal.phase = DONE;
+    if (result != 0)
+        return;
+    queue_current(0);
+    if (removal.kind == CUBE_DIRECTORY_FOLDER && current.length == removal.length &&
+        same_path(current.bytes, removal.path, removal.length))
+        move_to_parent(&requested);
+    if (selected_length == removal.length && same_path(selected_path, removal.path, removal.length))
+        selected_length = 0;
+    pending = 1;
+}
+
+static void update_remove(uint32_t page, const cube_file_actions_ui_v1 *api) {
+    const uint32_t owner = api->files.directory.ui.owner;
+    if (removal.phase == SUBMIT) {
+        if (page != DELETE_PAGE) {
+            removal.phase = IDLE;
+            return;
+        }
+        int32_t submitted = api->remove_entry(owner, removal.path, removal.length, removal.kind);
+        if (submitted != 0) {
+            finish_remove(submitted);
+            return;
+        }
+        removal.phase = WAIT;
+    }
+    if (removal.phase == WAIT) {
+        int32_t result = api->remove_result(owner);
+        if (result != 1)
+            finish_remove(result);
+    }
+}
+
+static const char *remove_status(int32_t result) {
+    switch (result) {
+    case 0: return "已删除";
+    case -2: return "条目已不存在";
+    case -13: return "此条目不可删除";
+    case -16: return "有其他文件操作正在处理";
+    case -39: return "目录非空，无法删除";
+    case -116: return "条目已变更，请刷新";
+    default: return "删除失败";
+    }
+}
+
+static void render_removal(const cube_ui_v1 *ui) {
+    uint8_t path[CUBE_DATA_RELATIVE_PATH_BYTES + 7];
+    ui->row(ui->parent, "路径", path_label(path, removal.path, removal.length), 0, CUBE_ROW_INFO);
+    if (removal.phase == REVIEW) {
+        if (removal.kind == CUBE_DIRECTORY_FOLDER)
+            ui->row(ui->parent, "仅可删除空目录", NULL, 0, CUBE_ROW_TEXT);
+        ui->row(ui->parent, "确认删除", NULL, CONFIRM_DELETE, 0);
+    } else if (removal.phase == WAIT) {
+        ui->row(ui->parent, "正在删除", NULL, 0, CUBE_ROW_INFO);
+    } else if (removal.phase == DONE) {
+        ui->row(ui->parent, remove_status(removal.result), NULL, 0, CUBE_ROW_INFO);
+    }
+}
+
+static int32_t review_remove(const uint8_t *path, uint32_t length, uint32_t kind) {
+    if (!length || length > sizeof(removal.path) || removal.phase == WAIT)
+        return -1;
+    int32_t result = host->open_page(host->owner, DELETE_PAGE);
+    if (!result) {
+        copy(removal.path, path, length);
+        removal.length = length;
+        removal.kind = kind;
+        removal.phase = REVIEW;
+    }
+    return result;
 }
 
 /* Normalize common text whitespace and leave a complete UTF-8 prefix. */
@@ -240,6 +344,15 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     if (!host || !ui || ui->abi != CUBE_ABI_V1 || ui->size < sizeof(cube_directory_ui_v1))
         return -1;
 
+    const cube_file_actions_ui_v1 *actions = ui->size >= sizeof(cube_file_actions_ui_v1)
+        ? (const cube_file_actions_ui_v1 *)ui : NULL;
+    if (actions)
+        update_remove(page, actions);
+    if (page == DELETE_PAGE && actions) {
+        render_removal(ui);
+        return 0;
+    }
+
     uint8_t path[sizeof(selected_path) + 6];
     if (page == PREVIEW_PAGE && selected_length) {
         render_preview(ui);
@@ -254,6 +367,13 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
             ui->row(ui->parent, "查看内容", NULL, VIEW_CONTENTS, CUBE_ROW_LINK);
             ui->row(ui->parent, "查看 HEX", NULL, VIEW_HEX, CUBE_ROW_LINK);
         }
+        if (actions && removal.phase != WAIT &&
+            actions->can_remove(ui->owner, selected_path, selected_length, CUBE_DIRECTORY_FILE) == 1)
+            ui->row(ui->parent, "删除文件", NULL, DELETE_ENTRY, 0);
+        return 0;
+    }
+    if (page == FILE_PAGE) {
+        ui->row(ui->parent, "文件已删除", NULL, 0, CUBE_ROW_INFO);
         return 0;
     }
     if (page != DIRECTORY_PAGE)
@@ -266,6 +386,9 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     if (current.length) {
         ui->row(ui->parent, "上一级", NULL, PARENT, 0);
         ui->row(ui->parent, "回到 /data", NULL, ROOT, 0);
+        if (actions && removal.phase != WAIT &&
+            actions->can_remove(ui->owner, current.bytes, current.length, CUBE_DIRECTORY_FOLDER) == 1)
+            ui->row(ui->parent, "删除此目录", NULL, DELETE_ENTRY, 0);
     }
     ui->row(ui->parent, "刷新", NULL, REFRESH, 0);
     if (current.offset)
@@ -292,6 +415,18 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
 static int32_t event(uint32_t page, uint32_t action) {
     if (!host)
         return -1;
+    if (page == DELETE_PAGE && removal.phase == REVIEW && action == CONFIRM_DELETE) {
+        removal.phase = SUBMIT;
+        host->redraw(host->owner);
+        return 0;
+    }
+    if (action == DELETE_ENTRY) {
+        if (page == FILE_PAGE)
+            return review_remove(selected_path, selected_length, CUBE_DIRECTORY_FILE);
+        if (page == DIRECTORY_PAGE && !pending)
+            return review_remove(current.bytes, current.length, CUBE_DIRECTORY_FOLDER);
+        return -1;
+    }
     if (page == FILE_PAGE && selected_length && (action == VIEW_CONTENTS || action == VIEW_HEX)) {
         int32_t result = host->open_page(host->owner, PREVIEW_PAGE);
         if (!result)
@@ -305,10 +440,7 @@ static int32_t event(uint32_t page, uint32_t action) {
     case REFRESH:
         break;
     case PARENT:
-        while (requested.length) {
-            if (requested.bytes[--requested.length] == '/')
-                break;
-        }
+        move_to_parent(&requested);
         break;
     case ROOT:
         requested.length = 0;
@@ -362,7 +494,7 @@ const cube_plugin_v1 cube_plugin = {
     .magic = CUBE_DESCRIPTOR_MAGIC,
     .abi = CUBE_ABI_V1,
     .id = "file_management",
-    .page_count = 3 | CUBE_PLUGIN_DIRECTORY,
+    .page_count = 4 | CUBE_PLUGIN_DIRECTORY | CUBE_PLUGIN_FILE_ACTIONS,
     .activate = activate,
     .deactivate = deactivate,
     .title = title,
