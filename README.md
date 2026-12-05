@@ -1,5 +1,26 @@
 # Chaos 文件管理
 
+## Cube 功能包
+
+在小米手环 10 Pro `3.101.043` 上通过 Cube 打开文件管理。当前提供 `/data` 及子目录浏览、八项分页、刷新、上一级、返回根目录和文件名／路径查看。读取失败时保留原目录与列表。文件预览、写操作、N67 和真机验收待完成。
+
+构建使用 [Cube 目录 SDK](https://github.com/Chaos-Module/Cube/commit/59501b3) 或含该提交的 Cube 版本。在 Cube 仓库执行：
+
+```sh
+python tools/build.py --firmware /path/to/vela_ap.bin --plugin ../Chaos-Module-FileManagement/cube
+```
+
+产物位于 Cube 的 `dist/band10pro-3.101.043/plugins/file_management.cube`。模块源码使用 Apache-2.0，通过 Cube 公开 ABI 调用目录与原生列表。Cube 的入口和工具链由 Cube 仓库提供，沿用其许可和来源声明。
+
+在文件管理仓库可运行模块的主机回归：
+
+```sh
+clang -Wall -Wextra -Werror -I ../Cube/sdk/c cube/main.c tests/cube_browser.c -o cube-browser-test
+./cube-browser-test
+```
+
+## 旧版 Core 探针
+
 对应旧 Chaos 的 `CH-FILE-001`。在支持页面目录读取的 Core 中，启用后从「插件管理 → 文件管理」打开 `/data`。每页显示八个条目并区分文件、目录和其他类型。上一页、下一页使用目录记录偏移，刷新回到第一页。读取失败时保留上次列表，退出页面后清理绘制句柄。旧版 ABI 2 宿主仍可使用目录诊断预览。
 
 当前只浏览 `/data` 的直接条目。进入子目录、文件详情及写入操作、手环上的显示和触控验收待完成。
