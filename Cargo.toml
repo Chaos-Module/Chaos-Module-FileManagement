@@ -1,6 +1,6 @@
 [package]
 name = "chaos-module-file-management"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -9,6 +9,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 chaos-sdk = "=0.1.0"
+chaos-ui = "=0.1.0"
 
 [workspace]
 
