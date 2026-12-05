@@ -4,12 +4,15 @@
 enum {
     DIRECTORY_PAGE,
     FILE_PAGE,
+    PREVIEW_PAGE,
     ROWS = CUBE_DIRECTORY_PAGE_ROWS - 1,
     REFRESH = 1,
     PARENT,
     ROOT,
     PREVIOUS,
     NEXT,
+    VIEW_CONTENTS,
+    VIEW_HEX,
     FIRST_ENTRY = 16,
 };
 
@@ -22,8 +25,9 @@ typedef struct {
 static const cube_host_v1 *host;
 static Location current, requested;
 static cube_directory_entry_v1 entries[CUBE_DIRECTORY_PAGE_ROWS];
-static uint32_t count, selected;
-static int pending, has_next;
+static uint8_t selected_path[CUBE_DATA_RELATIVE_PATH_BYTES + 1 + CUBE_DIRECTORY_NAME_BYTES];
+static uint32_t count, selected_length, selected_name;
+static int pending, has_next, preview_hex;
 
 static void copy(uint8_t *out, const uint8_t *src, uint32_t size) {
     for (uint32_t i = 0; i < size; ++i)
@@ -44,7 +48,8 @@ static void queue_current(uint32_t offset) {
 }
 
 static void reset(void) {
-    current.length = current.offset = count = selected = 0;
+    current.length = current.offset = count = selected_length = 0;
+    preview_hex = 0;
     has_next = 0;
     queue_current(0);
     pending = 1;
@@ -65,46 +70,134 @@ static int32_t deactivate(void) {
 }
 
 static const char *title(uint32_t page) {
+    if (page == PREVIEW_PAGE)
+        return "文件预览";
     return page == FILE_PAGE ? "文件信息" : "文件管理";
+}
+
+/* Returns 0 for invalid UTF-8 and -1 for an incomplete final character. */
+static int utf8_sequence(const uint8_t *bytes, uint32_t length) {
+    uint8_t first = bytes[0];
+    if (first < 0x80)
+        return 1;
+    uint32_t rest = first >= 0xc2 && first <= 0xdf ? 1
+                  : first >= 0xe0 && first <= 0xef ? 2
+                  : first >= 0xf0 && first <= 0xf4 ? 3 : 0;
+    if (!rest)
+        return 0;
+    if (length > 1) {
+        uint8_t second = bytes[1];
+        if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0)
+            || (first == 0xf0 && second < 0x90) || (first == 0xf4 && second > 0x8f))
+            return 0;
+    }
+    for (uint32_t i = 1; i <= rest && i < length; ++i)
+        if ((bytes[i] & 0xc0) != 0x80)
+            return 0;
+    return length <= rest ? -1 : (int)rest + 1;
 }
 
 static const char *display_name(const uint8_t *name, uint32_t length) {
     for (uint32_t i = 0; i < length;) {
-        uint8_t first = name[i++];
-        if (first >= 0x20 && first < 0x7f)
-            continue;
-        uint32_t rest = first >= 0xc2 && first <= 0xdf ? 1
-                      : first >= 0xe0 && first <= 0xef ? 2
-                      : first >= 0xf0 && first <= 0xf4 ? 3 : 0;
-        if (!rest || length - i < rest)
+        int width = utf8_sequence(name + i, length - i);
+        if (name[i] < 0x20 || name[i] == 0x7f || width <= 0)
             return "无法显示名称";
-        uint8_t second = name[i];
-        if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second >= 0xa0)
-            || (first == 0xf0 && second < 0x90) || (first == 0xf4 && second > 0x8f))
-            return "无法显示名称";
-        while (rest--) {
-            if ((name[i++] & 0xc0) != 0x80)
-                return "无法显示名称";
-        }
+        i += (uint32_t)width;
     }
     return (const char *)name;
 }
 
-static const char *path_label(uint8_t *out, const uint8_t *leaf, uint32_t length) {
+static const char *path_label(uint8_t *out, const uint8_t *relative, uint32_t length) {
     uint32_t n = 5;
     copy(out, (const uint8_t *)"/data", n);
-    if (current.length) {
-        out[n++] = '/';
-        copy(out + n, current.bytes, current.length);
-        n += current.length;
-    }
     if (length) {
         out[n++] = '/';
-        copy(out + n, leaf, length);
+        copy(out + n, relative, length);
         n += length;
     }
     out[n] = 0;
     return display_name(out, n);
+}
+
+/* Normalize common text whitespace and leave a complete UTF-8 prefix. */
+static int text_content(uint8_t *bytes, uint32_t length, int limited, uint32_t *visible) {
+    uint32_t written = 0;
+    for (uint32_t i = 0; i < length;) {
+        int width = utf8_sequence(bytes + i, length - i);
+        if (width == -1 && limited)
+            break;
+        if (width <= 0 || bytes[i] == 0x7f ||
+            (bytes[i] < 0x20 && bytes[i] != '\t' && bytes[i] != '\n' && bytes[i] != '\r') ||
+            (width == 2 && bytes[i] == 0xc2 && bytes[i + 1] < 0xa0))
+            return 0;
+        i += (uint32_t)width;
+    }
+    for (uint32_t i = 0; i < length;) {
+        int width = utf8_sequence(bytes + i, length - i);
+        if (width < 0)
+            break;
+        if (bytes[i] == '\r') {
+            bytes[written++] = '\n';
+            i += 1u + (i + 1u < length && bytes[i + 1] == '\n');
+        } else if (bytes[i] == '\t') {
+            bytes[written++] = ' ';
+            ++i;
+        } else {
+            copy(bytes + written, bytes + i, (uint32_t)width);
+            written += (uint32_t)width;
+            i += (uint32_t)width;
+        }
+    }
+    bytes[written] = 0;
+    *visible = written;
+    return 1;
+}
+
+static void show_hex(const cube_ui_v1 *ui, const uint8_t *bytes, uint32_t length) {
+    static const char hex[] = "0123456789ABCDEF";
+    char output[256 * 3 + 1];
+    uint32_t count = length > 256 ? 256 : length;
+    uint32_t written = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (i != 0)
+            output[written++] = i % 8 == 0 ? '\n' : ' ';
+        output[written++] = hex[bytes[i] >> 4];
+        output[written++] = hex[bytes[i] & 15];
+    }
+    output[written] = 0;
+    ui->row(ui->parent, length > count ? "HEX · 前 256 字节" : "HEX", NULL, 0, CUBE_ROW_INFO);
+    ui->row(ui->parent, output, NULL, 0, CUBE_ROW_TEXT);
+}
+
+static void render_preview(const cube_ui_v1 *ui) {
+    if (ui->size < sizeof(cube_file_ui_v1) || selected_length > CUBE_DATA_RELATIVE_PATH_BYTES) {
+        ui->row(ui->parent, "无法预览此文件", NULL, 0, CUBE_ROW_INFO);
+        return;
+    }
+    const cube_file_ui_v1 *api = (const cube_file_ui_v1 *)ui;
+    uint8_t bytes[CUBE_FILE_PREVIEW_BYTES];
+    uint32_t capacity = preview_hex ? 257 : sizeof(bytes);
+    int32_t length = api->read_preview(
+        ui->owner, selected_path, selected_length, bytes, capacity);
+    if (length < 0 || (uint32_t)length > capacity) {
+        ui->row(ui->parent, "读取文件失败", NULL, 0, CUBE_ROW_INFO);
+        return;
+    }
+    if (!length) {
+        ui->row(ui->parent, "空文件", NULL, 0, CUBE_ROW_INFO);
+        return;
+    }
+
+    int limited = (uint32_t)length == sizeof(bytes);
+    uint32_t visible = 0;
+    if (preview_hex || !text_content(bytes, (uint32_t)length - (uint32_t)limited, limited, &visible)) {
+        show_hex(ui, bytes, (uint32_t)length);
+        return;
+    }
+    if (limited)
+        ui->row(ui->parent, "文本 · 前 2 KiB", NULL, 0, CUBE_ROW_INFO);
+    if (visible)
+        ui->row(ui->parent, (const char *)bytes, NULL, 0, CUBE_ROW_TEXT);
 }
 
 static int browsable(const cube_directory_entry_v1 *entry, uint32_t length) {
@@ -147,19 +240,27 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     if (!host || !ui || ui->abi != CUBE_ABI_V1 || ui->size < sizeof(cube_directory_ui_v1))
         return -1;
 
-    uint8_t path[sizeof(current.bytes) + CUBE_DIRECTORY_NAME_BYTES + 7];
-    if (page == FILE_PAGE && selected < count) {
-        const uint8_t *name = entries[selected].name;
-        uint32_t length = name_length(name);
+    uint8_t path[sizeof(selected_path) + 6];
+    if (page == PREVIEW_PAGE && selected_length) {
+        render_preview(ui);
+        return 0;
+    }
+    if (page == FILE_PAGE && selected_length) {
+        const uint8_t *name = selected_path + selected_name;
+        uint32_t length = selected_length - selected_name;
         ui->row(ui->parent, "文件名", display_name(name, length), 0, CUBE_ROW_INFO);
-        ui->row(ui->parent, "路径", path_label(path, name, length), 0, CUBE_ROW_INFO);
+        ui->row(ui->parent, "路径", path_label(path, selected_path, selected_length), 0, CUBE_ROW_INFO);
+        if (ui->size >= sizeof(cube_file_ui_v1) && selected_length <= CUBE_DATA_RELATIVE_PATH_BYTES) {
+            ui->row(ui->parent, "查看内容", NULL, VIEW_CONTENTS, CUBE_ROW_LINK);
+            ui->row(ui->parent, "查看 HEX", NULL, VIEW_HEX, CUBE_ROW_LINK);
+        }
         return 0;
     }
     if (page != DIRECTORY_PAGE)
         return -1;
 
     const char *status = read_page((const cube_directory_ui_v1 *)ui);
-    ui->row(ui->parent, "当前路径", path_label(path, NULL, 0), 0, CUBE_ROW_INFO);
+    ui->row(ui->parent, "当前路径", path_label(path, current.bytes, current.length), 0, CUBE_ROW_INFO);
     if (status)
         ui->row(ui->parent, status, NULL, 0, CUBE_ROW_INFO);
     if (current.length) {
@@ -189,7 +290,15 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
 }
 
 static int32_t event(uint32_t page, uint32_t action) {
-    if (!host || page != DIRECTORY_PAGE || pending)
+    if (!host)
+        return -1;
+    if (page == FILE_PAGE && selected_length && (action == VIEW_CONTENTS || action == VIEW_HEX)) {
+        int32_t result = host->open_page(host->owner, PREVIEW_PAGE);
+        if (!result)
+            preview_hex = action == VIEW_HEX;
+        return result;
+    }
+    if (page != DIRECTORY_PAGE || pending)
         return -1;
     queue_current(0);
     switch (action) {
@@ -219,11 +328,21 @@ static int32_t event(uint32_t page, uint32_t action) {
             return -1;
         uint32_t index = action - FIRST_ENTRY;
         const cube_directory_entry_v1 *entry = &entries[index];
-        if (entry->kind == CUBE_DIRECTORY_FILE) {
-            selected = index;
-            return host->open_page(host->owner, FILE_PAGE);
-        }
         uint32_t length = name_length(entry->name);
+        if (entry->kind == CUBE_DIRECTORY_FILE) {
+            if (!length || length >= CUBE_DIRECTORY_NAME_BYTES)
+                return -1;
+            int32_t result = host->open_page(host->owner, FILE_PAGE);
+            if (!result) {
+                copy(selected_path, current.bytes, current.length);
+                selected_name = current.length;
+                if (selected_name)
+                    selected_path[selected_name++] = '/';
+                copy(selected_path + selected_name, entry->name, length + 1);
+                selected_length = selected_name + length;
+            }
+            return result;
+        }
         if (entry->kind != CUBE_DIRECTORY_FOLDER || !browsable(entry, length))
             return -1;
         if (requested.length)
@@ -243,7 +362,7 @@ const cube_plugin_v1 cube_plugin = {
     .magic = CUBE_DESCRIPTOR_MAGIC,
     .abi = CUBE_ABI_V1,
     .id = "file_management",
-    .page_count = 2 | CUBE_PLUGIN_DIRECTORY,
+    .page_count = 3 | CUBE_PLUGIN_DIRECTORY,
     .activate = activate,
     .deactivate = deactivate,
     .title = title,

@@ -2,9 +2,9 @@
 
 ## Cube 功能包
 
-在小米手环 10 Pro `3.101.043` 上通过 Cube 打开文件管理。当前提供 `/data` 及子目录浏览、八项分页、刷新、上一级、返回根目录和文件名／路径查看。读取失败时保留原目录与列表。文件预览、写操作、N67 和真机验收待完成。
+在小米手环 10 Pro `3.101.043` 上通过 Cube 打开文件管理。当前提供 `/data` 及子目录浏览、八项分页、刷新、上一级、返回根目录和文件信息。支持只读预览前 2 KiB UTF-8 文本或前 256 字节 HEX，打开文件信息或预览均不会写入文件。读取目录失败时保留原目录与列表。图片查看、写操作、N67 和真机验收待完成。
 
-构建使用 [Cube 目录 SDK](https://github.com/Chaos-Module/Cube/commit/59501b3) 或含该提交的 Cube 版本。在 Cube 仓库执行：
+构建使用 [Cube 文件 SDK](https://github.com/Chaos-Module/Cube/commit/b8dfe5245e5c341c900e280e51daf6eeda08e9e1) 或含该提交的 Cube 版本。此前仅实现目录接口的 Cube 构建可继续浏览目录，使用当前构建可打开文件预览。在 Cube 仓库执行：
 
 ```sh
 python tools/build.py --firmware /path/to/vela_ap.bin --plugin ../Chaos-Module-FileManagement/cube
