@@ -41,3 +41,9 @@ cargo --config 'patch.crates-io.chaos-sdk.path="../Chaos-Module-Core/sdk"' --con
 ```
 
 Core 的加载实验将目录预览写入 `/data/chaos/p2.result`。激活和页面刷新时使用短期目录句柄，读取结束即关闭。停用清除目录服务与页面借用。
+
+
+Core支持从本仓`cube/build.toml`发现Cube构建源和目标。主仓使用
+`python3 build.py --target p67-3.101.043 --approve-cube all`编译所有兼容官方模块；
+`python3 build.py --all --approve-cube all`按各自目标分别编译。无需外部Cube工具仓。
+构建要求子仓工作树清洁并匹配主仓gitlink；产物、源提交和排除项记录在Core构建报告中。
