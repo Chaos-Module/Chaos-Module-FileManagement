@@ -315,12 +315,13 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
       }
       notice = "删除失败，文件未移除";
     }
+    int32_t status = api->confirm_delete(ui->owner, selected_path,
+                                         selected_length, CONFIRM_DELETE);
     if (notice) {
       info(ui, notice, NULL);
       ui->row(ui->parent, "返回", NULL, BACK, 0);
     }
-    return api->confirm_delete(ui->owner, selected_path, selected_length,
-                               CONFIRM_DELETE);
+    return status;
   }
   if (page != DIRECTORY_PAGE && selected_length) {
     metadata(ui);
