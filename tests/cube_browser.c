@@ -125,8 +125,9 @@ static void redraw(uint32_t owner) {
   assert(owner == 7);
   ++redraws;
 }
-static const cube_host_v1 host = {sizeof(host), CUBE_ABI_V1, 7, open_page,
-                                  redraw};
+static const cube_host_v1 host = {
+    .size = sizeof(host), .abi = CUBE_ABI_V1, .owner = 7,
+    .open_page = open_page, .redraw = redraw};
 static const cube_file_tools_ui_v1 tools = {
     {{{sizeof(tools), CUBE_ABI_V1, 7, 99, row}, directory}, preview},
     read_at,
