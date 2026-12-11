@@ -9,6 +9,7 @@ static int nested_missing, read_failure, delete_failure, confirmation;
 static int last_page_removed;
 static uint64_t list_token;
 static uint32_t list_offset;
+static uint32_t list_depth, list_back;
 static const char *titles[32];
 static char copies[32][400], values[32][400], panel_text[400];
 static uint32_t rows;
@@ -149,6 +150,12 @@ static int32_t identify_list(uint32_t owner, uint32_t low, uint32_t high,
   list_offset = offset;
   return 0;
 }
+static int32_t list_navigation(uint32_t owner, uint32_t depth, uint32_t back) {
+  assert(owner == 7);
+  list_depth = depth;
+  list_back = back;
+  return 0;
+}
 static void render(void) {
   rows = 0;
   panel_text[0] = 0;
@@ -173,13 +180,17 @@ int main(void) {
   assert(!has("下一页"));
   click("刷新");
   click("上一页");
-  cube_list_ui_v1 current_ui = {.identify_list = identify_list};
-  current_ui.input.chinese.keyboard.layout.file = tools;
-  cube_ui_v1 *base = &current_ui.input.chinese.keyboard.layout.file.file.directory.ui;
+  cube_list_navigation_ui_v1 current_ui = {
+      .list.identify_list = identify_list,
+      .list_navigation = list_navigation,
+  };
+  current_ui.list.input.chinese.keyboard.layout.file = tools;
+  cube_ui_v1 *base = &current_ui.list.input.chinese.keyboard.layout.file.file.directory.ui;
   base->size = sizeof(current_ui);
   ui = base;
   render();
   uint64_t root_token = list_token;
+  assert(list_depth == 0 && list_back == 0);
   click("下一页");
   assert(list_token == root_token && list_offset == 8);
   click("刷新");
@@ -190,6 +201,7 @@ int main(void) {
   nested_missing = 0;
   click("photos");
   assert(list_token != root_token && list_offset == 0);
+  assert(list_depth == 1 && list_back == action("上一级"));
   click("上一级");
   assert(has("readme.txt") && list_token == root_token && list_offset == 8);
   last_page_removed = 1;
@@ -210,10 +222,14 @@ int main(void) {
   data_size = 700;
   click("查看文件(文本)");
   assert(page == 2 && strstr(panel_text, "测") && !strstr(panel_text, "试"));
+  ui = base;
+  render();
+  uint64_t preview_token = list_token;
   char first[400];
   snprintf(first, sizeof(first), "%s", panel_text);
   click("下一页");
   assert(!strncmp(panel_text, "试", 3));
+  assert(list_token == preview_token && list_offset == 1);
   click("上一页");
   assert(!strcmp(first, panel_text));
   data_size = 0;

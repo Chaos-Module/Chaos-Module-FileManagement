@@ -308,17 +308,18 @@ static const char *read_page(const cube_directory_ui_v1 *api) {
   return NULL;
 }
 
-static void identify_directory(const cube_ui_v1 *ui) {
+static void identify_list(const cube_ui_v1 *ui, const uint8_t *path,
+                          uint32_t length, uint32_t offset) {
   if (ui->size < sizeof(cube_list_ui_v1))
     return;
   const cube_list_ui_v1 *list = (const cube_list_ui_v1 *)ui;
   uint64_t token = UINT64_C(14695981039346656037);
-  for (uint32_t i = 0; i < current.length; ++i) {
-    token ^= current.bytes[i];
+  for (uint32_t i = 0; i < length; ++i) {
+    token ^= path[i];
     token *= UINT64_C(1099511628211);
   }
   list->identify_list(ui->owner, (uint32_t)token, (uint32_t)(token >> 32),
-                      current.offset);
+                      offset);
 }
 
 static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
@@ -394,6 +395,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
       render_hex(api);
     else
       return -1;
+    identify_list(ui, selected_path, selected_length, preview_page);
     char location[32];
     page_label(location,
                preview_page * (page == TEXT_PAGE ? TEXT_BYTES : HEX_BYTES));
@@ -408,7 +410,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     return -1;
   uint8_t absolute[sizeof(selected_path) + 6];
   const char *status = read_page((const cube_directory_ui_v1 *)ui);
-  identify_directory(ui);
+  identify_list(ui, current.bytes, current.length, current.offset);
   info(ui, "当前路径", path_label(absolute, current.bytes, current.length));
   if (notice) {
     info(ui, notice, NULL);
@@ -444,6 +446,14 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
   }
   if (has_next)
     ui->row(ui->parent, "下一页", NULL, NEXT, 0);
+  if (ui->size >= sizeof(cube_list_navigation_ui_v1)) {
+    const cube_list_navigation_ui_v1 *navigation =
+        (const cube_list_navigation_ui_v1 *)ui;
+    uint32_t depth = current.length != 0;
+    for (uint32_t i = 0; i < current.length; ++i)
+      depth += current.bytes[i] == '/';
+    navigation->list_navigation(ui->owner, depth, depth ? PARENT : 0);
+  }
   return 0;
 }
 static int32_t event(uint32_t page, uint32_t action) {
