@@ -34,11 +34,14 @@ typedef struct {
 } Location;
 static const cube_host_v1 *host;
 static Location current, requested;
+/* Every successful descent records the page of its direct parent. */
+static uint32_t parent_offsets[CUBE_DATA_RELATIVE_PATH_BYTES + 1];
 static cube_directory_entry_v1 entries[CUBE_DIRECTORY_PAGE_ROWS];
 static uint8_t selected_path[CUBE_DATA_RELATIVE_PATH_BYTES + 1 +
                              CUBE_DIRECTORY_NAME_BYTES];
 static uint32_t count, selected_length, selected_name, preview_page;
 static int pending, has_next, preview_next, navigation, delete_pending;
+static int fall_back_to_first_page;
 static const char *notice;
 
 static void copy(uint8_t *out, const uint8_t *in, uint32_t count) {
@@ -55,6 +58,7 @@ static void queue_current(uint32_t offset) {
   copy(requested.bytes, current.bytes, current.length);
   requested.length = current.length;
   requested.offset = offset;
+  fall_back_to_first_page = 0;
 }
 static void reset(void) {
   current.length = current.offset = count = selected_length = preview_page = 0;
@@ -279,12 +283,19 @@ static const char *read_page(const cube_directory_ui_v1 *api) {
   int32_t read =
       api->read_directory(api->ui.owner, requested.bytes, requested.length,
                           requested.offset, page, CUBE_DIRECTORY_PAGE_ROWS);
+  if (read == 0 && requested.offset && fall_back_to_first_page) {
+    requested.offset = 0;
+    read = api->read_directory(api->ui.owner, requested.bytes, requested.length,
+                               0, page, CUBE_DIRECTORY_PAGE_ROWS);
+  }
   if (read < 0 || (uint32_t)read > CUBE_DIRECTORY_PAGE_ROWS)
     return "读取失败";
   if (!read && requested.offset) {
     has_next = 0;
     return "目录已变更，请刷新";
   }
+  if (requested.length > current.length)
+    parent_offsets[current.length] = current.offset;
   copy(current.bytes, requested.bytes, requested.length);
   current.length = requested.length;
   current.offset = requested.offset;
@@ -295,6 +306,19 @@ static const char *read_page(const cube_directory_ui_v1 *api) {
     copy(entries[i].name, page[i].name, sizeof(entries[i].name));
   }
   return NULL;
+}
+
+static void identify_directory(const cube_ui_v1 *ui) {
+  if (ui->size < sizeof(cube_list_ui_v1))
+    return;
+  const cube_list_ui_v1 *list = (const cube_list_ui_v1 *)ui;
+  uint64_t token = UINT64_C(14695981039346656037);
+  for (uint32_t i = 0; i < current.length; ++i) {
+    token ^= current.bytes[i];
+    token *= UINT64_C(1099511628211);
+  }
+  list->identify_list(ui->owner, (uint32_t)token, (uint32_t)(token >> 32),
+                      current.offset);
 }
 
 static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
@@ -317,7 +341,8 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
       if (status == 0) {
         notice = "已删除文件";
         selected_length = 0;
-        queue_current(0);
+        queue_current(current.offset);
+        fall_back_to_first_page = 1;
         pending = 1;
         return api->navigate(ui->owner, 2);
       }
@@ -383,6 +408,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     return -1;
   uint8_t absolute[sizeof(selected_path) + 6];
   const char *status = read_page((const cube_directory_ui_v1 *)ui);
+  identify_directory(ui);
   info(ui, "当前路径", path_label(absolute, current.bytes, current.length));
   if (notice) {
     info(ui, notice, NULL);
@@ -472,12 +498,16 @@ static int32_t event(uint32_t page, uint32_t action) {
   queue_current(0);
   switch (action) {
   case REFRESH:
+    requested.offset = current.offset;
+    fall_back_to_first_page = 1;
     break;
   case PARENT:
     while (requested.length) {
       if (requested.bytes[--requested.length] == '/')
         break;
     }
+    requested.offset = parent_offsets[requested.length];
+    fall_back_to_first_page = 1;
     break;
   case ROOT:
     requested.length = 0;

@@ -6,6 +6,9 @@
 
 static uint32_t actions[32], page, redraws, reads, image_reads, deletes;
 static int nested_missing, read_failure, delete_failure, confirmation;
+static int last_page_removed;
+static uint64_t list_token;
+static uint32_t list_offset;
 static const char *titles[32];
 static char copies[32][400], values[32][400], panel_text[400];
 static uint32_t rows;
@@ -57,8 +60,11 @@ static int32_t directory(uint32_t owner, const uint8_t *path, uint32_t length,
     return 9;
   }
   if (!length && offset == 8) {
+    if (last_page_removed)
+      return 0;
     entry(out, CUBE_DIRECTORY_FILE, "readme.txt");
-    return 1;
+    entry(out + 1, CUBE_DIRECTORY_FOLDER, "photos");
+    return 2;
   }
   assert(length == 6 && !memcmp(path, "photos", 6) && !offset);
   if (nested_missing)
@@ -136,6 +142,13 @@ static const cube_file_tools_ui_v1 tools = {
     remove_file,
     navigate};
 static const cube_ui_v1 *ui = &tools.file.directory.ui;
+static int32_t identify_list(uint32_t owner, uint32_t low, uint32_t high,
+                             uint32_t offset) {
+  assert(owner == 7);
+  list_token = ((uint64_t)high << 32) | low;
+  list_offset = offset;
+  return 0;
+}
 static void render(void) {
   rows = 0;
   panel_text[0] = 0;
@@ -159,10 +172,30 @@ int main(void) {
   click("下一页");
   assert(!has("下一页"));
   click("刷新");
+  click("上一页");
+  cube_list_ui_v1 current_ui = {.identify_list = identify_list};
+  current_ui.input.chinese.keyboard.layout.file = tools;
+  cube_ui_v1 *base = &current_ui.input.chinese.keyboard.layout.file.file.directory.ui;
+  base->size = sizeof(current_ui);
+  ui = base;
+  render();
+  uint64_t root_token = list_token;
+  click("下一页");
+  assert(list_token == root_token && list_offset == 8);
+  click("刷新");
+  assert(has("readme.txt") && list_offset == 8);
   nested_missing = 1;
   click("photos");
-  assert(has("读取失败"));
+  assert(has("读取失败") && list_token == root_token && list_offset == 8);
   nested_missing = 0;
+  click("photos");
+  assert(list_token != root_token && list_offset == 0);
+  click("上一级");
+  assert(has("readme.txt") && list_token == root_token && list_offset == 8);
+  last_page_removed = 1;
+  click("刷新");
+  assert(!has("readme.txt") && list_token == root_token && list_offset == 0);
+  ui = &tools.file.directory.ui;
   click("photos");
   click("notes.txt");
   assert(page == 1 && has("文件名") && has("删除文件"));
