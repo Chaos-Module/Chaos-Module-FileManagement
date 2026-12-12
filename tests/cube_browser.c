@@ -9,7 +9,14 @@ static int nested_missing, read_failure, delete_failure, confirmation;
 static int last_page_removed;
 static uint64_t list_token;
 static uint32_t list_offset;
-static uint32_t list_depth, list_back;
+static uint32_t list_depth, list_back, before, after;
+static int large;
+static int32_t window(uint32_t owner, uint32_t earlier, uint32_t later) {
+  assert(owner == 7);
+  before = earlier;
+  after = later;
+  return 0;
+}
 static const char *titles[32];
 static char copies[32][400], values[32][400], panel_text[400];
 static uint32_t rows;
@@ -55,6 +62,19 @@ static int32_t directory(uint32_t owner, const uint8_t *path, uint32_t length,
                          uint32_t capacity) {
   assert(owner == 7 && capacity == 9);
   ++reads;
+  if (large && !length) {
+    assert(offset <= 32);
+    if (large == 2 && offset == 24)
+      return -5;
+    uint32_t n = offset == 32 ? 1 : capacity;
+    for (uint32_t i = 0; i < n; ++i) {
+      char name[] = "record-00";
+      name[7] += (char)((offset + i) / 10);
+      name[8] += (char)((offset + i) % 10);
+      entry(out + i, CUBE_DIRECTORY_FILE, name);
+    }
+    return (int32_t)n;
+  }
   if (!length && !offset) {
     for (uint32_t i = 0; i < 9; ++i)
       entry(out + i, CUBE_DIRECTORY_FOLDER, i ? "folder" : "photos");
@@ -193,6 +213,41 @@ int main(void) {
   render();
   uint64_t root_token = list_token;
   assert(list_depth == 0 && list_back == 0);
+  cube_scrolling_ui_v1 modern = {0};
+  modern.preferences.candidates.navigation = current_ui;
+  modern.list_window = window;
+  cube_ui_v1 *wide = &modern.preferences.candidates.navigation.list.controls
+                         .input.chinese.keyboard.layout.file.file.directory.ui;
+  wide->size = sizeof(modern);
+  ui = wide;
+  click("刷新");
+  assert(has("readme.txt") && !has("下一页") && !has("上一页"));
+  assert(!before && !after);
+  large = 1;
+  click("刷新");
+  assert(has("record-00") && has("record-23") && !has("record-24"));
+  uint32_t start_reads = reads;
+  assert(!before && after && !cube_plugin.event(page, after));
+  render();
+  assert(before && after && list_offset == 8 && reads == start_reads + 1);
+  assert(has("record-08") && has("record-31") && !has("record-00"));
+  assert(!cube_plugin.event(page, after));
+  render();
+  assert(before && !after && list_offset == 16 && has("record-32"));
+  assert(!cube_plugin.event(page, before));
+  render();
+  assert(before && after && list_offset == 8 && has("record-31"));
+  assert(!cube_plugin.event(page, before));
+  render();
+  assert(!before && after && list_offset == 0 && reads == start_reads + 4);
+  large = 2;
+  assert(!cube_plugin.event(page, after));
+  render();
+  render();
+  assert(has("读取失败") && has("record-00") && has("record-23"));
+  large = 0;
+  ui = base;
+  click("刷新");
   click("下一页");
   assert(list_token == root_token && list_offset == 8);
   click("刷新");
