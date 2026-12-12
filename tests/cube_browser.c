@@ -274,10 +274,14 @@ int main(void) {
   assert(list_depth == 1 && list_back == action("上一级"));
   current_ui.list.controls.action_pair = pair;
   render();
-  assert(action("上一级") == list_back && has("回到 /data") && has("刷新") && pairs == 1);
+  assert(action("上一级") == list_back && has("根目录") && has("刷新") && pairs == 1);
   assert(cube_plugin.event(page, list_back) == 0);
   render();
   assert(has("readme.txt") && list_token == root_token && list_offset == 8);
+  click("photos");
+  click("根目录");
+  assert(list_token == root_token && list_offset == 0 && !has("根目录"));
+  click("下一页");
   last_page_removed = 1;
   click("刷新");
   assert(!has("readme.txt") && list_token == root_token && list_offset == 0);
@@ -306,8 +310,9 @@ int main(void) {
   click("查看文件(文本)");
   assert(page == 2 && strstr(panel_text, "测") && !strstr(panel_text, "试"));
   ui = base;
+  unsigned previous_pairs = pairs;
   render();
-  assert(!has("返回") && !has("路径") && pairs == 2 && !action("上一页"));
+  assert(!has("返回") && !has("路径") && pairs == previous_pairs + 1 && !action("上一页"));
   uint64_t preview_token = list_token;
   char first[400];
   snprintf(first, sizeof(first), "%s", panel_text);

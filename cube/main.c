@@ -477,9 +477,9 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     info(ui, status, NULL);
   /* The header and swipe already go up one folder on modern hosts. */
   if (!current.length || ui->size < sizeof(cube_list_navigation_ui_v1) ||
-      !pair(ui, "回到 /data", ROOT, "刷新", REFRESH)) {
+      !pair(ui, "根目录", ROOT, "刷新", REFRESH)) {
     if (current.length) {
-      ui->row(ui->parent, "回到 /data", NULL, ROOT, 0);
+      ui->row(ui->parent, "根目录", NULL, ROOT, 0);
     }
     ui->row(ui->parent, "刷新", NULL, REFRESH, 0);
   }
