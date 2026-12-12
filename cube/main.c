@@ -25,7 +25,6 @@ enum {
   PREVIEW_NEXT,
   FIRST_ENTRY = 16,
   ROWS = CUBE_DIRECTORY_PAGE_ROWS - 1,
-  WINDOW = 3 * ROWS,
   TEXT_BYTES = 256,
   HEX_BYTES = 32,
 };
@@ -37,11 +36,7 @@ static const cube_host_v1 *host;
 static Location current, requested;
 /* Every successful descent records the page of its direct parent. */
 static uint32_t parent_offsets[CUBE_DATA_RELATIVE_PATH_BYTES + 1];
-/* A spare lookahead slot keeps the record after each eight-row batch.
- * Fill the inactive bank so an I/O error never changes the rows under a tap. */
-static cube_directory_entry_v1 records[2][WINDOW + 1];
-static cube_directory_entry_v1 *entries = records[0];
-static int edge;
+static cube_directory_entry_v1 entries[CUBE_DIRECTORY_PAGE_ROWS];
 static uint8_t selected_path[CUBE_DATA_RELATIVE_PATH_BYTES + 1 +
                              CUBE_DIRECTORY_NAME_BYTES];
 static uint32_t count, selected_length, selected_name, preview_page;
@@ -64,7 +59,6 @@ static void queue_current(uint32_t offset) {
   requested.length = current.length;
   requested.offset = offset;
   fall_back_to_first_page = 0;
-  edge = 0;
 }
 static void reset(void) {
   current.length = current.offset = count = selected_length = preview_page = 0;
@@ -305,55 +299,36 @@ static void render_hex(const cube_file_tools_ui_v1 *api) {
   if ((uint32_t)length > size && offset + HEX_BYTES >= CUBE_FILE_LIMIT)
     info(ui, "达到查看上限", "最多查看前 1 MiB");
 }
-static void retain(cube_directory_entry_v1 *out,
-                   const cube_directory_entry_v1 *in, uint32_t length) {
-  copy((uint8_t *)out, (const uint8_t *)in, length * sizeof(*out));
-}
-
-static const char *read_page(const cube_directory_ui_v1 *api, int continuous) {
+static const char *read_page(const cube_directory_ui_v1 *api) {
   if (!pending)
     return NULL;
   pending = 0;
-  cube_directory_entry_v1 *next = entries == records[0] ? records[1] : records[0];
-  uint32_t limit = continuous ? WINDOW : ROWS;
-  uint32_t used = 0;
-  int more = 0;
-  if (continuous && edge == NEXT && count == WINDOW) {
-    used = WINDOW - ROWS;
-    retain(next, entries + ROWS, used);
+  cube_directory_entry_v1 page[CUBE_DIRECTORY_PAGE_ROWS];
+  int32_t read =
+      api->read_directory(api->ui.owner, requested.bytes, requested.length,
+                          requested.offset, page, CUBE_DIRECTORY_PAGE_ROWS);
+  if (read == 0 && requested.offset && fall_back_to_first_page) {
+    requested.offset = 0;
+    read = api->read_directory(api->ui.owner, requested.bytes, requested.length,
+                               0, page, CUBE_DIRECTORY_PAGE_ROWS);
   }
-  while (used < limit) {
-    if (requested.offset > UINT32_MAX - used)
-      return "读取失败";
-    int32_t read = api->read_directory(api->ui.owner, requested.bytes,
-        requested.length, requested.offset + used, next + used,
-        CUBE_DIRECTORY_PAGE_ROWS);
-    if (read < 0 || (uint32_t)read > CUBE_DIRECTORY_PAGE_ROWS)
-      return "读取失败";
-    if (!read && !used && requested.offset && fall_back_to_first_page) {
-      requested.offset = 0;
-      continue;
-    }
-    if (!read && (requested.offset || used))
-      return "目录已变更，请刷新";
-    more = read > ROWS;
-    used += more ? ROWS : (uint32_t)read;
-    if (!more)
-      break;
-    if (continuous && edge == PREVIOUS && count >= WINDOW - ROWS) {
-      retain(next + used, entries, WINDOW - ROWS);
-      more = count > WINDOW - ROWS || has_next;
-      used = WINDOW;
-    }
+  if (read < 0 || (uint32_t)read > CUBE_DIRECTORY_PAGE_ROWS)
+    return "读取失败";
+  if (!read && requested.offset) {
+    has_next = 0;
+    return "目录已变更，请刷新";
   }
   if (requested.length > current.length)
     parent_offsets[current.length] = current.offset;
   copy(current.bytes, requested.bytes, requested.length);
   current.length = requested.length;
   current.offset = requested.offset;
-  entries = next;
-  has_next = more;
-  count = used;
+  has_next = read > ROWS;
+  count = has_next ? ROWS : (uint32_t)read;
+  for (uint32_t i = 0; i < count; ++i) {
+    entries[i].kind = page[i].kind;
+    copy(entries[i].name, page[i].name, sizeof(entries[i].name));
+  }
   return NULL;
 }
 
@@ -459,10 +434,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
   if (page != DIRECTORY_PAGE)
     return -1;
   uint8_t absolute[sizeof(selected_path) + 6];
-  const cube_scrolling_ui_v1 *scroll = ui->size >= sizeof(cube_scrolling_ui_v1)
-      ? (const cube_scrolling_ui_v1 *)ui : NULL;
-  int continuous = scroll && scroll->list_window;
-  const char *status = read_page((const cube_directory_ui_v1 *)ui, continuous);
+  const char *status = read_page((const cube_directory_ui_v1 *)ui);
   identify_list(ui, current.bytes, current.length, current.offset);
   const char *path = path_label(absolute, current.bytes, current.length);
   if (current.length)
@@ -483,15 +455,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
     }
     ui->row(ui->parent, "刷新", NULL, REFRESH, 0);
   }
-  /* A failed edge read is replayed once on the host's full error redraw. */
-  if (continuous && status && edge) {
-    notice = status;
-    return 0;
-  }
-  int streaming = continuous && count &&
-      scroll->list_window(ui->owner, current.offset ? PREVIOUS : 0,
-                          has_next ? NEXT : 0) == 0;
-  if (!streaming && current.offset)
+  if (current.offset)
     ui->row(ui->parent, "上一页", NULL, PREVIOUS, 0);
   if (!count && !status)
     info(ui, "空目录", NULL);
@@ -514,7 +478,7 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
             kind, openable ? FIRST_ENTRY + i : 0,
             openable ? CUBE_ROW_MARQUEE : CUBE_ROW_INFO);
   }
-  if (!streaming && has_next)
+  if (has_next)
     ui->row(ui->parent, "下一页", NULL, NEXT, 0);
   if (ui->size >= sizeof(cube_list_navigation_ui_v1)) {
     const cube_list_navigation_ui_v1 *navigation =
@@ -595,13 +559,11 @@ static int32_t event(uint32_t page, uint32_t action) {
   case PREVIOUS:
     if (current.offset < ROWS)
       return -1;
-    edge = PREVIOUS;
     requested.offset = current.offset - ROWS;
     break;
   case NEXT:
     if (!has_next || current.offset > UINT32_MAX - ROWS)
       return -1;
-    edge = NEXT;
     requested.offset = current.offset + ROWS;
     break;
   default: {
