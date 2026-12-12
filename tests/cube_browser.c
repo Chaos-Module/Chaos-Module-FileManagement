@@ -35,6 +35,15 @@ static uint32_t row(uint32_t parent, const char *title, const char *value,
     snprintf(panel_text, sizeof(panel_text), "%s", title);
   return 1;
 }
+static unsigned pairs;
+static int32_t pair(uint32_t owner, const char *left, uint32_t a,
+                    const char *right, uint32_t b) {
+  assert(owner == 7);
+  ++pairs;
+  row(99, left, NULL, a, 0);
+  row(99, right, NULL, b, 0);
+  return 0;
+}
 static uint32_t action(const char *title) {
   for (uint32_t i = 0; i < rows; ++i)
     if (!strcmp(titles[i], title))
@@ -92,6 +101,10 @@ static int32_t directory(uint32_t owner, const uint8_t *path, uint32_t length,
     return -5;
   if (deletes)
     return 0;
+  if (large == 3) {
+    entry(out, CUBE_DIRECTORY_FILE, "非常非常非常长的文件名有中文和english1234567890.txt");
+    return 1;
+  }
   entry(out, CUBE_DIRECTORY_FILE, "notes.txt");
   return 1;
 }
@@ -259,13 +272,26 @@ int main(void) {
   click("photos");
   assert(list_token != root_token && list_offset == 0);
   assert(list_depth == 1 && list_back == action("上一级"));
-  click("上一级");
+  current_ui.list.controls.action_pair = pair;
+  render();
+  assert(!has("上一级") && has("回到 /data") && has("刷新") && pairs == 1);
+  assert(cube_plugin.event(page, list_back) == 0);
+  render();
   assert(has("readme.txt") && list_token == root_token && list_offset == 8);
   last_page_removed = 1;
   click("刷新");
   assert(!has("readme.txt") && list_token == root_token && list_offset == 0);
   ui = &tools.file.directory.ui;
   click("photos");
+  large = 3;
+  click("刷新");
+  assert(strstr(titles[rows - 1], "…") && strstr(titles[rows - 1], ".txt"));
+  click(titles[rows - 1]);
+  assert(!strcmp(values[0], "非常非常非常长的文件名有中文和english1234567890.txt"));
+  page = 0;
+  large = 0;
+  render();
+  click("刷新");
   click("notes.txt");
   assert(page == 1 && has("文件名") && has("删除文件"));
   const cube_directory_ui_v1 old = {{sizeof(old), CUBE_ABI_V1, 7, 99, row},
@@ -281,6 +307,7 @@ int main(void) {
   assert(page == 2 && strstr(panel_text, "测") && !strstr(panel_text, "试"));
   ui = base;
   render();
+  assert(!has("返回") && !has("路径") && pairs == 2 && !action("上一页"));
   uint64_t preview_token = list_token;
   char first[400];
   snprintf(first, sizeof(first), "%s", panel_text);
