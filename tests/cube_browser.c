@@ -274,7 +274,7 @@ int main(void) {
   assert(list_depth == 1 && list_back == action("上一级"));
   current_ui.list.controls.action_pair = pair;
   render();
-  assert(!has("上一级") && has("回到 /data") && has("刷新") && pairs == 1);
+  assert(action("上一级") == list_back && has("回到 /data") && has("刷新") && pairs == 1);
   assert(cube_plugin.event(page, list_back) == 0);
   render();
   assert(has("readme.txt") && list_token == root_token && list_offset == 8);

@@ -464,7 +464,11 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
   int continuous = scroll && scroll->list_window;
   const char *status = read_page((const cube_directory_ui_v1 *)ui, continuous);
   identify_list(ui, current.bytes, current.length, current.offset);
-  info(ui, "当前路径", path_label(absolute, current.bytes, current.length));
+  const char *path = path_label(absolute, current.bytes, current.length);
+  if (current.length)
+    ui->row(ui->parent, "上一级", path, PARENT, CUBE_ROW_LINK);
+  else
+    info(ui, "当前路径", path);
   if (notice) {
     info(ui, notice, NULL);
     notice = NULL;
@@ -475,7 +479,6 @@ static int32_t render(uint32_t page, const cube_ui_v1 *ui) {
   if (!current.length || ui->size < sizeof(cube_list_navigation_ui_v1) ||
       !pair(ui, "回到 /data", ROOT, "刷新", REFRESH)) {
     if (current.length) {
-      ui->row(ui->parent, "上一级", NULL, PARENT, 0);
       ui->row(ui->parent, "回到 /data", NULL, ROOT, 0);
     }
     ui->row(ui->parent, "刷新", NULL, REFRESH, 0);
