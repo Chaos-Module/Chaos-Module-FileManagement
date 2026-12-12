@@ -184,8 +184,10 @@ int main(void) {
       .list.identify_list = identify_list,
       .list_navigation = list_navigation,
   };
-  current_ui.list.input.chinese.keyboard.layout.file = tools;
-  cube_ui_v1 *base = &current_ui.list.input.chinese.keyboard.layout.file.file.directory.ui;
+  cube_page_layout_ui_v1 *layout =
+      &current_ui.list.controls.input.chinese.keyboard.layout;
+  layout->file = tools;
+  cube_ui_v1 *base = &layout->file.file.directory.ui;
   base->size = sizeof(current_ui);
   ui = base;
   render();
